@@ -428,8 +428,9 @@ mod tests {
     }
 
     /// Assert that some node ends at every position `1..=char_count`.
-    /// Slicing `[1..=char_count]` (not `.iter().skip(1)`) keeps the old
-    /// index's panic if `nodes_by_end` is shorter than `char_count + 1`.
+    /// Slicing `[1..=char_count]` (rather than `.iter().skip(1)` or `.take()`)
+    /// panics if `nodes_by_end` is shorter than `char_count + 1`, so a short
+    /// vec fails the test instead of being silently skipped.
     fn assert_every_position_reached(lattice: &Lattice, ctx: &str) {
         for (pos, ends) in (1..).zip(&lattice.nodes_by_end[1..=lattice.char_count]) {
             assert!(!ends.is_empty(), "no nodes end at position {pos}{ctx}");
