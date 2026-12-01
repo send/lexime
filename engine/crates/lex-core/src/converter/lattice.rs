@@ -432,11 +432,13 @@ mod tests {
         let dict = test_dict();
         let lattice = build_lattice(&dict, "きょうはいいてんき");
 
-        for pos in 1..=lattice.char_count {
-            assert!(
-                !lattice.nodes_by_end[pos].is_empty(),
-                "no nodes end at position {pos}"
-            );
+        // Slicing to `..=char_count` keeps the index's panic when the vec is short.
+        for (pos, ends) in lattice.nodes_by_end[..=lattice.char_count]
+            .iter()
+            .enumerate()
+            .skip(1)
+        {
+            assert!(!ends.is_empty(), "no nodes end at position {pos}");
         }
     }
 
@@ -553,9 +555,14 @@ mod tests {
         assert_eq!(lattice.char_count, 4);
 
         // Verify connectivity: every position reachable
-        for pos in 1..=lattice.char_count {
+        // Slicing to `..=char_count` keeps the index's panic when the vec is short.
+        for (pos, ends) in lattice.nodes_by_end[..=lattice.char_count]
+            .iter()
+            .enumerate()
+            .skip(1)
+        {
             assert!(
-                !lattice.nodes_by_end[pos].is_empty(),
+                !ends.is_empty(),
                 "no nodes end at position {pos} after extend"
             );
         }
