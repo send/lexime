@@ -427,17 +427,22 @@ mod tests {
         assert_eq!(lattice.cost(0), 10000);
     }
 
+    /// Assert that some node ends at every position `1..=char_count`.
+    /// Slicing `[1..=char_count]` (rather than `.iter().skip(1)` or `.take()`)
+    /// panics if `nodes_by_end` is shorter than `char_count + 1`, so a short
+    /// vec fails the test instead of being silently skipped.
+    fn assert_every_position_reached(lattice: &Lattice, ctx: &str) {
+        for (pos, ends) in (1..).zip(&lattice.nodes_by_end[1..=lattice.char_count]) {
+            assert!(!ends.is_empty(), "no nodes end at position {pos}{ctx}");
+        }
+    }
+
     #[test]
     fn test_lattice_connectivity() {
         let dict = test_dict();
         let lattice = build_lattice(&dict, "きょうはいいてんき");
 
-        for pos in 1..=lattice.char_count {
-            assert!(
-                !lattice.nodes_by_end[pos].is_empty(),
-                "no nodes end at position {pos}"
-            );
-        }
+        assert_every_position_reached(&lattice, "");
     }
 
     #[test]
@@ -552,13 +557,7 @@ mod tests {
         );
         assert_eq!(lattice.char_count, 4);
 
-        // Verify connectivity: every position reachable
-        for pos in 1..=lattice.char_count {
-            assert!(
-                !lattice.nodes_by_end[pos].is_empty(),
-                "no nodes end at position {pos} after extend"
-            );
-        }
+        assert_every_position_reached(&lattice, " after extend");
     }
 
     #[test]
