@@ -28,4 +28,4 @@
 #      `cargo +<msrv> check --workspace --locked` (see the msrv job).
 #
 # Format: the first line that is a bare X.Y.Z is the pinned version.
-1.98.1
+1.100.1

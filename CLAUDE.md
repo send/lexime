@@ -67,7 +67,8 @@ main に直接コミットしない。必ず以下の流れで作業する:
 
 - **Codex automatic review は全 PR に付くが、信頼しない** (chatgpt.com/codex 設定。不発がある — #301)。初回も再レビューも PR コメント `@codex review` を自分で投稿する (overlay の `auto_review_trusted: false`)。`review` 以外の `@codex <指示>` は Codex cloud task として実行される (同じ Pro 課金)。応答者の identity 確認は overlay の Identity caveat 参照
 - **CI 確認**: `gh pr checks {number}` で全チェック pass を確認
-- **マージ前にユーザー確認**: CI pass + レビュー対応完了後でも、`gh pr merge` の前に必ずユーザーに確認を取る (`gh pr merge --auto` 禁止)
+- **マージ前にユーザー確認**: CI pass + レビュー対応完了後でも、`gh pr merge` の前に必ずユーザーに確認を取る (`gh pr merge --auto` 禁止)。PM が中継した承認もこの確認に当たる (次項)
+- **PM / driver の判断経路**: PM セッションが driver セッションに作業を渡した時、driver はユーザの判断が要る事項 (push / PR 作成 / マージ / 設計判断) をユーザに直接聞かず、PM に SendMessage で上げる (何の判断か / 現状 = head sha・ゲート結果・CI / 推奨と根拠)。PM は自分で確かめたうえでユーザに聞き、答えを driver に中継する。PM が中継したユーザの承認 (「CI と Codex が収束したらマージしてよい」のような条件付きの先承認を含む) は、ユーザの承認として扱う。先承認でもマージの前に driver は PM に報告し、PM が head・CI・Codex の評価を確かめてから進める。修正の範囲が承認時より広がる / finding を FP として却下する / CI が失敗する、のいずれかに当たれば先承認の対象外として PM 経由でユーザに戻す
 
 ## 変換精度テスト
 
