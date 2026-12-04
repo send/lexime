@@ -11,3 +11,7 @@ anyhow = "1.0.103"
 # Fixes RUSTSEC-2026-0204 (invalid pointer deref in fmt::Display for
 # Atomic/Shared).
 crossbeam-epoch = "0.9.20"
+# Soundness fix: 0.2.16–0.2.18 are yanked (cargo audit fails on yanked);
+# 0.2.19 rejects macro inputs that broke the drop guarantee. Reached only
+# through tracing; lexime does not invoke the macro itself.
+pin-project-lite = "0.2.19"
