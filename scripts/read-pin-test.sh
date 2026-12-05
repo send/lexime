@@ -201,7 +201,9 @@ fi
 
 # --- jdx/mise-action: only the two pinned installs --------------------------
 # Without `version:` the action installs the latest mise, so a job using it
-# directly would float. Only setup-mise and claude.yml may, at one commit.
+# directly would float. Only setup-mise and claude.yml may, at one release tag
+# (actions.lock pins that tag's commit; gh actions-lock rewrites a workflow's
+# SHA ref back to a tag, so the tag is the form both files can hold).
 uses=$(grep -rlE "uses:[[:space:]]*[\"']?jdx/mise-action" .github | sort)
 want=$(printf '%s\n' .github/actions/setup-mise/action.yml .github/workflows/claude.yml)
 if [[ $uses == "$want" ]]; then
@@ -210,10 +212,10 @@ else
   fail "mise-action: used only by setup-mise and claude.yml" "got: $(echo $uses)"
 fi
 refs=$(grep -rhoE 'jdx/mise-action@[^[:space:]"'"'"']+' .github | sort -u)
-if [[ $refs =~ ^jdx/mise-action@[0-9a-f]{40}$ ]]; then
-  echo "ok   mise-action: one commit SHA"
+if [[ $refs =~ ^jdx/mise-action@v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "ok   mise-action: one release tag"
 else
-  fail "mise-action: one commit SHA" "got: $(echo $refs)"
+  fail "mise-action: one release tag" "got: $(echo $refs)"
 fi
 
 if ((fails)); then

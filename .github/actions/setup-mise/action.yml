@@ -8,7 +8,7 @@ description: >-
 runs:
   using: composite
   steps:
-    - uses: ./.github/actions/setup-shoutx
+    - uses: $/.github/actions/setup-shoutx
 
     # The assignment is on its own line so a failing read fails the step
     # (`echo "…$(cmd)"` would not), which also keeps an empty `version:` —
@@ -23,9 +23,9 @@ runs:
     # install: false — the jobs' mise tasks install what they need themselves.
     # cache: false — mise-action saves its cache only after an install, so
     # with install off every restore would be a miss.
-    # The same commit claude.yml pins (read-pin-test.sh checks both), so every
+    # The same release claude.yml uses (read-pin-test.sh checks both), so every
     # mise install goes through one version of the action too.
-    - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+    - uses: jdx/mise-action@v5.5.0
       with:
         version: ${{ steps.pin.outputs.version }}
         install: false

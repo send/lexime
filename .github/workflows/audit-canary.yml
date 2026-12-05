@@ -59,18 +59,18 @@ jobs:
       # under the same key. After the screen, not before: rust-cache runs an
       # unlocked `cargo metadata` for its key, and `mise run audit` screens
       # again with `--locked` checks anyway.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
           save-if: false
 
       - name: Install audit tools
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.90.14
         with:
           tool: cargo-deny,cargo-vet,cargo-machete
 
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       # The checks live only in mise.toml ([tasks.audit]), as for ci.yml's
       # audit job, with the same unpinned tools: the canary shows what a PR's
@@ -129,7 +129,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-shoutx
+      - uses: $/.github/actions/setup-shoutx
 
       - name: Open, update or close the tracking issue
         env:
