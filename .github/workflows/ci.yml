@@ -35,10 +35,10 @@ jobs:
       corpus: ${{ steps.filter.outputs.corpus }}
       swift: ${{ steps.filter.outputs.swift }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
           filters: |
@@ -118,7 +118,7 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -159,7 +159,7 @@ jobs:
   read-pin:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -168,7 +168,7 @@ jobs:
       # here fetches the same linux-x64 binary that hash names, so a PR that
       # moves either the pin or the hash alone fails here, not at the bot's
       # next run. Not in read-pin-test.sh: locally that would hash a macOS mise.
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       - run: bash scripts/read-pin-test.sh
 
@@ -193,13 +193,29 @@ jobs:
   task-screen:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       - run: bash scripts/check-task-screen-test.sh
+
+  # The workflow lockfile (.github/workflows/actions.lock) pins every action
+  # these workflows use, including composite-action dependencies, to a commit;
+  # the repo's "require actions pinned to a full-length SHA" setting accepts a
+  # locked tag ref. This fails when a `uses:` is not in the lockfile, an entry
+  # is stale, or a tag moved. Regenerate with `gh actions-lock` (needs
+  # --migrate-local-actions only for a new same-repo ./ action). Unconditional
+  # like read-pin: it reads every workflow, and no path filter lists those.
+  actions-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/gh-actions-lock@verify/v0.5.1
 
   lint:
     needs: [changes, screen]
@@ -210,7 +226,7 @@ jobs:
       needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -219,7 +235,7 @@ jobs:
       # installs the pin and runs on it by itself; CI reads it only for the
       # cache key below. The assignment is on its own line so a failing read
       # fails the step (`echo "…$(cmd)"` would not).
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       - name: Read the pinned lint toolchain
         id: toolchain
@@ -233,7 +249,7 @@ jobs:
       # Without it a pin bump would keep restoring the old compiler's
       # artifacts, and as that key already exists nothing newer would be saved.
       # (It must be shared-key: rust-cache ignores `key` when shared-key is set.)
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: lint-${{ steps.toolchain.outputs.version }}
@@ -253,7 +269,7 @@ jobs:
       needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -266,7 +282,7 @@ jobs:
       # constraint and a dev-dep bump turns CI red over code that never ships.
       - uses: dtolnay/rust-toolchain@1.88.0
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: msrv
@@ -278,13 +294,13 @@ jobs:
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
@@ -296,13 +312,13 @@ jobs:
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.session == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
@@ -317,13 +333,13 @@ jobs:
       needs.changes.outputs.ffi == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
@@ -335,13 +351,13 @@ jobs:
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
@@ -372,7 +388,7 @@ jobs:
       needs.changes.outputs.corpus == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -381,12 +397,12 @@ jobs:
 
       # Separate shared-key: this job builds the release profile (dictool /
       # lextool), which the debug-profile `engine` cache never contains.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: accuracy
 
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       # Restore/save split keyed on the pinned SHA itself (not a hash of the
       # whole pin file, so comment-only edits don't churn cache entries):
@@ -410,7 +426,7 @@ jobs:
 
       - name: Restore Mozc dictionary snapshot
         id: mozc-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: engine/data/mozc-raw
           key: mozc-raw-${{ steps.mozc-pin.outputs.sha }}
@@ -434,7 +450,7 @@ jobs:
 
       - name: Save Mozc dictionary snapshot
         if: steps.mozc-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: engine/data/mozc-raw
           key: mozc-raw-${{ steps.mozc-pin.outputs.sha }}
@@ -444,24 +460,24 @@ jobs:
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
 
       - name: Install audit tools
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@v2.90.14
         with:
           tool: cargo-deny,cargo-vet,cargo-machete
 
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       # The checks live only in mise.toml ([tasks.audit]). It screens again
       # first; as in `lint`, the `screen` job is the pass that counts, since
@@ -491,7 +507,7 @@ jobs:
       # Both tasks below screen first (through uniffi-gen), like every task
       # that builds; as in `lint`, the `screen` job is the pass that counts,
       # since rust-cache's unlocked `cargo metadata` runs before them.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -500,12 +516,12 @@ jobs:
         with:
           targets: x86_64-apple-darwin, aarch64-apple-darwin
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: engine -> target
           shared-key: engine
 
-      - uses: ./.github/actions/setup-mise
+      - uses: $/.github/actions/setup-mise
 
       # Real compile (not just a type-check) of every file under Sources/, at
       # the app's deployment target, for both arches — the 13 that `test-swift`

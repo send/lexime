@@ -69,7 +69,7 @@ jobs:
       # scripts/screen.sh). A depth-1 checkout has it only on the issue
       # events, whose ref is main, not on the PR review events.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -91,7 +91,7 @@ jobs:
       # To bump, follow mise.toml's procedure; take sha256 of mise/bin/mise
       # from the release's linux-x64 tarball, checked against its
       # SHASUMS256.txt.
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+      - uses: jdx/mise-action@v5.5.0
         with:
           version: 2026.9.11
           sha256: 6e39ee1ffa926a1f64814efbf1d26c3f617255e2a6ba6152e3c8a5135fa5a35f # mise/bin/mise, linux-x64
@@ -133,7 +133,7 @@ jobs:
       # as does a branch behind main's baseline until main is merged into it.
       - name: Run Claude Code
         id: claude
-        uses: anthropics/claude-code-action@26ddc358fe3befff50c5ec2f80304c90c763f6f8 # v1
+        uses: anthropics/claude-code-action@v1.0.90
         env:
           SCREEN_POLICY_REF: origin/main
         with:
