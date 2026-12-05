@@ -69,7 +69,7 @@ jobs:
       # scripts/screen.sh). A depth-1 checkout has it only on the issue
       # events, whose ref is main, not on the PR review events.
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -91,7 +91,7 @@ jobs:
       # To bump, follow mise.toml's procedure; take sha256 of mise/bin/mise
       # from the release's linux-x64 tarball, checked against its
       # SHASUMS256.txt.
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           version: 2026.9.11
           sha256: 6e39ee1ffa926a1f64814efbf1d26c3f617255e2a6ba6152e3c8a5135fa5a35f # mise/bin/mise, linux-x64

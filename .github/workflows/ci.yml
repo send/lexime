@@ -35,10 +35,10 @@ jobs:
       corpus: ${{ steps.filter.outputs.corpus }}
       swift: ${{ steps.filter.outputs.swift }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
           filters: |
@@ -118,7 +118,7 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -159,7 +159,7 @@ jobs:
   read-pin:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -193,7 +193,7 @@ jobs:
   task-screen:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -210,7 +210,7 @@ jobs:
       needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -253,7 +253,7 @@ jobs:
       needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -278,7 +278,7 @@ jobs:
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -296,7 +296,7 @@ jobs:
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.session == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -317,7 +317,7 @@ jobs:
       needs.changes.outputs.ffi == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -335,7 +335,7 @@ jobs:
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
@@ -372,7 +372,7 @@ jobs:
       needs.changes.outputs.corpus == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -410,7 +410,7 @@ jobs:
 
       - name: Restore Mozc dictionary snapshot
         id: mozc-restore
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6.1.0
         with:
           path: engine/data/mozc-raw
           key: mozc-raw-${{ steps.mozc-pin.outputs.sha }}
@@ -434,7 +434,7 @@ jobs:
 
       - name: Save Mozc dictionary snapshot
         if: steps.mozc-restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6.1.0
         with:
           path: engine/data/mozc-raw
           key: mozc-raw-${{ steps.mozc-pin.outputs.sha }}
@@ -444,7 +444,7 @@ jobs:
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
@@ -491,7 +491,7 @@ jobs:
       # Both tasks below screen first (through uniffi-gen), like every task
       # that builds; as in `lint`, the `screen` job is the pass that counts,
       # since rust-cache's unlocked `cargo metadata` runs before them.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
