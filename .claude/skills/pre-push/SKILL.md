@@ -44,6 +44,7 @@ mise run test   # = screen → lint (CI と同じ固定 toolchain) → workspace
 | swift | `mise run compile-swift && mise run test-swift` |
 | read-pin | `mise run test-read-pin` (CI では無条件 job — diff を問わず毎回走らせる) |
 | task-screen | `mise run test-task-screen` (CI では無条件 job — diff を問わず毎回走らせる) |
+| lint-workflows | `mise run lint-workflows` (pin した jactionlint で `.github/workflows` を lint。初回は DL。CI では無条件 job — diff を問わず毎回走らせる) |
 | actions-lock | `gh actions-lock --verify` (network 要。無ければ `--verify-local`)。workflow / composite action の `uses:` を触ったら `gh actions-lock` で `actions.lock` を再生成してから。CI では無条件 job — diff を問わず毎回走らせる |
 | screen (テスト) | `mise run test-check-sources && mise run test-check-ghsa` (CI の screen job で走る source check / GHSA check のテスト。CI では無条件 — diff を問わず毎回走らせる) |
 | audit | `mise run audit` (CI の screen + audit job。`audit` は自前で先に screen を通す。GHSA 照会のためネットワークが要る) |

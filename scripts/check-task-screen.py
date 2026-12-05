@@ -46,6 +46,7 @@ NO_BUILD = {
     "log": "log stream",
     "trace-log": "tail",
     "icon": "scripts/icon.sh (sips / iconutil)",
+    "lint-workflows": "scripts/jactionlint.sh (curl, sha256, tar, then the linter)",
     "test-read-pin": "shell tests of the pin readers",
     "test-check-ghsa": "python over JSON fixtures, no cargo and no network",
     "test-check-sources": "cargo generate-lockfile / metadata on fixtures with no registry dependency",

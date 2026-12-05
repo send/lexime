@@ -1,6 +1,9 @@
 name: Claude Code
 
 on:
+  # jactionlint ignore=dangerous-triggers
+  # Accepted: the job's `if:` runs only for an OWNER / MEMBER / COLLABORATOR
+  # comment (author_association) that mentions @claude, and never for a bot.
   issue_comment:
     types: [created]
   pull_request_review_comment:
@@ -59,6 +62,16 @@ jobs:
         )
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # One run at a time per issue / PR, queued rather than cancelled (a
+    # cancelled run could leave a half-posted bot reply). Job-level, so only a
+    # run that passed the `if:` above enters the group. `queue: max` keeps every
+    # pending request: with the default single-entry queue a newer pending run
+    # replaces an older one, silently dropping a queued @claude request.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: write

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/read-pin.sh and its three wrappers (mozc-pin.sh,
-# lint-toolchain.sh, mise-version.sh), and checks that every mise install is
+# lint-toolchain.sh, mise-version.sh), that scripts/jactionlint-pin.txt parses
+# (the pin scripts/jactionlint.sh reads), and checks that every mise install is
 # held to the pin (min_version's placement, claude.yml's inline version, the
 # jdx/mise-action call sites). Run by CI's read-pin job and
 # `mise run test-read-pin`.
@@ -217,6 +218,28 @@ if [[ $refs =~ ^jdx/mise-action@v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 else
   fail "mise-action: one release tag" "got: $(echo $refs)"
 fi
+
+# --- jactionlint pin ---------------------------------------------------------
+# scripts/jactionlint.sh reads its version and per-platform archive hashes from
+# scripts/jactionlint-pin.txt through read-pin.sh's key mode. The real pin has to
+# parse for both supported platforms, and a pin with no hash line is refused
+# before anything is downloaded (the script reads every pin value first).
+jv=$(bash scripts/read-pin.sh scripts/jactionlint-pin.txt 'version = "X.Y.Z"' '[0-9]+\.[0-9]+\.[0-9]+' version) ||
+  fail "jactionlint: pin version" "no version line"
+[[ ${jv:-} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && echo "ok   jactionlint: pin version $jv"
+for plat in linux_amd64 darwin_arm64; do
+  h=$(bash scripts/read-pin.sh scripts/jactionlint-pin.txt "$plat" '[0-9a-f]{64}' "$plat") ||
+    fail "jactionlint: pin $plat" "no 64-hex line"
+  [[ ${h:-} =~ ^[0-9a-f]{64}$ ]] && echo "ok   jactionlint: pin $plat is 64 hex"
+done
+printf 'version = "%s"\n' "${jv:-0.0.0}" >"$tmp/jal-nohash"
+case "$(uname -s)/$(uname -m)" in
+  Linux/x86_64) plat=linux_amd64 ;;
+  *) plat=darwin_arm64 ;;
+esac
+expect_refusal "jactionlint: pin without a platform hash is refused" \
+  "read-pin: no $plat = \"<sha256>\" line in $tmp/jal-nohash" \
+  env JACTIONLINT_PIN="$tmp/jal-nohash" JACTIONLINT_CACHE="$tmp/jal-cache" bash scripts/jactionlint.sh
 
 if ((fails)); then
   echo "read-pin-test: $fails failed" >&2
