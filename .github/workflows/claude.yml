@@ -65,12 +65,13 @@ jobs:
     timeout-minutes: 30
     # One run at a time per issue / PR, queued rather than cancelled (a
     # cancelled run could leave a half-posted bot reply). Job-level, so only a
-    # run that passed the `if:` above enters the group: at workflow level every
-    # comment's run would queue there, and a newer pending run replaces an older
-    # pending one — an unrelated comment could drop a queued @claude request.
+    # run that passed the `if:` above enters the group. `queue: max` keeps every
+    # pending request: with the default single-entry queue a newer pending run
+    # replaces an older one, silently dropping a queued @claude request.
     concurrency:
       group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       pull-requests: write

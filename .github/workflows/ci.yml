@@ -22,9 +22,11 @@ env:
   MISE_OVERRIDE_CONFIG_FILENAMES: mise.toml
 
 # A new push cancels the older runs of the same pull request, never a run on
-# main (each push there is a distinct commit that must be checked).
+# main (each push there is a distinct commit that must be checked). A main run
+# gets a group of its own (run_id): a shared group would hold at most one
+# pending run, so a third push would cancel the second one's pending run.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
