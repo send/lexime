@@ -21,9 +21,16 @@ permissions:
 env:
   MISE_OVERRIDE_CONFIG_FILENAMES: mise.toml
 
+# A new push cancels the older runs of the same pull request, never a run on
+# main (each push there is a distinct commit that must be checked).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -117,6 +124,7 @@ jobs:
   screen:
     needs: changes
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -158,6 +166,7 @@ jobs:
   # reads, sits in none. The job costs a few seconds plus one mise download.
   read-pin:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -175,7 +184,10 @@ jobs:
       - name: Test GitHub Actions output serialization
         run: bash scripts/github-output-test.sh
 
+      # `shell: bash` is `bash -e -o pipefail`: a failing sha256sum must fail
+      # the pipeline below, not be hidden by cut.
       - name: claude.yml's mise sha256 is the pinned binary's
+        shell: bash
         run: |
           want=$(sed -nE 's/^[[:space:]]+sha256:[[:space:]]*([0-9a-f]{64}).*$/\1/p' .github/workflows/claude.yml)
           got=$(sha256sum "$(command -v mise)" | cut -d' ' -f1)
@@ -192,6 +204,7 @@ jobs:
   # mise.toml and claude.yml, and claude.yml sits in no filter. No cargo.
   task-screen:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -210,6 +223,7 @@ jobs:
   # like read-pin: it reads every workflow, and no path filter lists those.
   actions-lock:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -225,6 +239,7 @@ jobs:
       needs.changes.outputs.ffi == 'true' ||
       needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -268,6 +283,7 @@ jobs:
       needs.changes.outputs.ffi == 'true' ||
       needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -293,6 +309,7 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -311,6 +328,7 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.session == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -332,6 +350,7 @@ jobs:
       needs.changes.outputs.session == 'true' ||
       needs.changes.outputs.ffi == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -350,6 +369,7 @@ jobs:
     needs: [changes, lint]
     if: needs.changes.outputs.core == 'true' || needs.changes.outputs.cli == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -387,6 +407,7 @@ jobs:
       needs.changes.outputs.cli == 'true' ||
       needs.changes.outputs.corpus == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -459,6 +480,7 @@ jobs:
     needs: [changes, screen]
     if: needs.changes.outputs.core == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -503,6 +525,7 @@ jobs:
       needs.changes.outputs.ffi == 'true' ||
       needs.changes.outputs.swift == 'true'
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       # Both tasks below screen first (through uniffi-gen), like every task
       # that builds; as in `lint`, the `screen` job is the pass that counts,

@@ -30,6 +30,7 @@ concurrency:
 jobs:
   canary:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       state: ${{ steps.canary.outputs.state }}
       stable: ${{ steps.canary.outputs.stable }}
@@ -87,6 +88,7 @@ jobs:
       github.ref == 'refs/heads/main' &&
       contains(fromJSON('["current", "free-bump", "behind"]'), needs.canary.outputs.state)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: write
