@@ -1,0 +1,10 @@
+# The workflow linter (jdx/jactionlint) that `mise run lint-workflows` and CI's
+# lint-workflows job run, by scripts/jactionlint.sh. Read with read-pin.sh's key
+# mode; the sha256 values are those of the release archives, copied from the
+# release's jactionlint_<version>_checksums.txt and checked against the
+# downloaded archives. To bump: take the new version and its two hashes from
+# https://github.com/jdx/jactionlint/releases/tag/v<version>, download both
+# archives and compare their sha256 with the checksums file, then edit this file.
+version = "2.7.0"
+linux_amd64 = "a86405db17b2dd04c0b431d07da7c4cc3ff49f13f5b3c0f72d732d72af4bee7a"
+darwin_arm64 = "2d5b5cad53212b5d6eee235596715c24d25acbcdbe73e347fe49785395458814"

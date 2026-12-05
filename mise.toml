@@ -638,6 +638,13 @@ cd engine
 cargo +"$tc" fmt --all
 """
 
+[tasks.lint-workflows]
+description = "Lint .github/workflows with the pinned jactionlint (scripts/jactionlint.sh; CI's lint-workflows job runs this task)"
+# Builds nothing: it downloads one release archive, checks it against the sha256
+# in scripts/jactionlint-pin.txt and runs it, so it needs no screen (it is in
+# scripts/check-task-screen.py's NO_BUILD).
+run = "bash scripts/jactionlint.sh"
+
 [tasks.test-check-sources]
 description = "Test the screen's source check scripts/check-sources.sh (as CI's screen job does)"
 run = "bash scripts/check-sources-test.sh"

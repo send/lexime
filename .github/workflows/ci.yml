@@ -231,6 +231,22 @@ jobs:
 
       - uses: github/gh-actions-lock@verify/v0.5.1
 
+  # Lints these workflows with the pinned jactionlint (scripts/jactionlint.sh:
+  # version and archive hashes in scripts/jactionlint-pin.txt, offline). Plain
+  # bash and no cargo, so no `screen`. Unconditional like read-pin: it reads
+  # every workflow and composite action, and no path filter lists those.
+  lint-workflows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: $/.github/actions/setup-mise
+
+      - run: mise run lint-workflows
+
   lint:
     needs: [changes, screen]
     if: >-
