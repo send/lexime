@@ -15,3 +15,7 @@ crossbeam-epoch = "0.9.20"
 # 0.2.19 rejects macro inputs that broke the drop guarantee. Reached only
 # through tracing; lexime does not invoke the macro itself.
 pin-project-lite = "0.2.19"
+# Fixes RUSTSEC-2026-0649 (RawValue from Map skips validation),
+# RUSTSEC-2026-0650 (nesting limit bypass via RawValue) and
+# RUSTSEC-2026-0659 (non-UTF-8 error message for bool map keys).
+serde_json = "1.0.157"
