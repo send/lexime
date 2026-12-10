@@ -45,8 +45,9 @@ jobs:
       # Not the runner image's preinstalled stable, which can lag a release by
       # days: this step installs the newest stable, which is what the canary is
       # for.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@v1
         with:
+          toolchain: stable
           components: clippy, rustfmt
 
       # The same screen as ci.yml's `screen` job (one definition, in

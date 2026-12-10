@@ -5,7 +5,7 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/audit-canary.yml':
         - 'actions/checkout@v7.0.1'
-        - 'dtolnay/rust-toolchain@stable'
+        - 'dtolnay/rust-toolchain@v1'
         - 'jdx/mise-action@v5.5.0'
         - 'send/setup-shoutx@4d56952710c9e225285e0474b381d6a10f4d3fdd'
         - 'swatinem/rust-cache@v2.9.3'
@@ -14,8 +14,7 @@ workflows:
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'dorny/paths-filter@v4.0.3'
-        - 'dtolnay/rust-toolchain@1.88.0'
-        - 'dtolnay/rust-toolchain@stable'
+        - 'dtolnay/rust-toolchain@v1'
         - 'github/gh-actions-lock@verify/v0.5.1'
         - 'jdx/mise-action@v5.5.0'
         - 'send/setup-shoutx@4d56952710c9e225285e0474b381d6a10f4d3fdd'
@@ -27,7 +26,7 @@ workflows:
         - 'jdx/mise-action@v5.5.0'
     '.github/workflows/lint-canary.yml':
         - 'actions/checkout@v7.0.1'
-        - 'dtolnay/rust-toolchain@stable'
+        - 'dtolnay/rust-toolchain@v1'
         - 'jdx/mise-action@v5.5.0'
         - 'send/setup-shoutx@4d56952710c9e225285e0474b381d6a10f4d3fdd'
 dependencies:
@@ -53,14 +52,9 @@ dependencies:
         commit: 'sha1-ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d'
         owner_id: 1588572
         repo_id: 265601040
-    'dtolnay/rust-toolchain@1.88.0':
-        ref: '1.88.0'
-        commit: 'sha1-5445741acf05630efa19e221cc588ebe0842b13d'
-        owner_id: 1940490
-        repo_id: 260749683
-    'dtolnay/rust-toolchain@stable':
-        ref: 'stable'
-        commit: 'sha1-39008827e6b4319a349e9a42dfc90579dd25f1ca'
+    'dtolnay/rust-toolchain@v1':
+        ref: 'v1'
+        commit: 'sha1-d915a31d3cb64096b97269d1c7dd6373c82e7d31'
         owner_id: 1940490
         repo_id: 260749683
     'github/gh-actions-lock@verify/v0.5.1':
