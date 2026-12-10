@@ -45,7 +45,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 0  # needed for quarantine diff against main
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
 
       # As in lint-canary: the same screen as ci.yml's `screen` job, first,
       # because cargo executes dependency build scripts. `mise run audit`
