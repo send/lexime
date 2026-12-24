@@ -280,8 +280,6 @@ mod tests {
     /// the fallback's failure. There is no fault-injection point on the file,
     /// so a test cannot see it — it is carried by code review (the mutation
     /// "drop the sync_all" is undetectable by design).
-    ///
-    /// Not root: root ignores the `0o500` that makes the unlink fail.
     #[test]
     fn unlink_failure_falls_back_to_truncation_and_still_bumps() {
         use std::os::unix::fs::PermissionsExt;
@@ -295,6 +293,14 @@ mod tests {
         let parent = f.cp.parent().unwrap().to_path_buf();
         let original = std::fs::metadata(&parent).unwrap().permissions();
         std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Probe: root / CAP_DAC_OVERRIDE ignores directory permissions, so the
+        // unlink would succeed there. Skip rather than assert a failure that
+        // will not happen.
+        if std::fs::write(parent.join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(&parent, original).unwrap();
+            eprintln!("skipping: directory permissions are not enforced here");
+            return;
+        }
         let wiped = log.wipe(&wal);
         // Observe before restoring, then restore so the tempdir can be removed.
         let appended = log.append(in_flight);
