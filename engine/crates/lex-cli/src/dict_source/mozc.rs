@@ -707,19 +707,18 @@ mod tests {
     /// matrix is ~36 MB, and ureq 3.5.2 counts it after decoding.
     #[test]
     fn download_file_accepts_a_body_over_ureqs_default_limit() {
-        use std::io::{Read, Write};
+        use std::io::{BufRead, BufReader, Write};
 
         const LEN: usize = 11 * 1024 * 1024;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/file.txt", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut conn, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut buf = [0u8; 1024];
-            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-                let n = conn.read(&mut buf).unwrap();
-                assert_ne!(n, 0, "connection closed before the request ended");
-                request.extend_from_slice(&buf[..n]);
+            // The request, up to its blank line.
+            for line in BufReader::new(&conn).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
             }
             write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {LEN}\r\n\r\n").unwrap();
             // The client hangs up early if it refuses the body: its error is
@@ -727,8 +726,7 @@ mod tests {
             let _ = conn.write_all(&vec![b'x'; LEN]);
         });
 
-        let dir = std::env::temp_dir().join(format!("lexime_test_download_{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::dict_source::test_support::scratch("mozc_download");
         let dest = dir.join("file.txt");
         let result = MozcSource::download_file(&url, &dest);
         let len = fs::metadata(&dest).map(|m| m.len());
