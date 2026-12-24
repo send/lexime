@@ -318,4 +318,18 @@ mod tests {
             "the file was truncated, not left holding the line"
         );
     }
+
+    /// Unlink and truncate both fail (a directory sits at the path: `unlink`
+    /// refuses it and `File::create` cannot open it): the wipe reports the
+    /// failure instead of claiming the log is gone, and still bumps.
+    #[test]
+    fn a_wipe_that_cannot_unlink_or_truncate_reports_the_error() {
+        let f = fx();
+        let mut log = CommitLog::open_lazy(&f.cp);
+        let wal = f.wal.lock().unwrap();
+        std::fs::create_dir(path_for(&f.cp)).unwrap();
+        let in_flight = log.stage_unlearned(lines(&["x"]));
+        assert!(log.wipe(&wal).is_err());
+        assert_eq!(log.append(in_flight).unwrap(), Appended::Stale);
+    }
 }
