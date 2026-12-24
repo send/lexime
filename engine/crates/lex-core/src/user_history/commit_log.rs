@@ -83,10 +83,7 @@ impl CommitLog {
         }
     }
 
-    /// Stage a batch that has WAL frames. The generation is read while the
-    /// caller holds the wal lock (the guard is the witness): `clear` holds it
-    /// from before its commit point until after its wipe, so a batch staged
-    /// here is ordered against `clear` exactly as its learning is.
+    /// Stage a batch that has WAL frames (read position: module doc).
     pub fn stage_under_wal(
         &self,
         lines: Vec<String>,
@@ -98,9 +95,7 @@ impl CommitLog {
         }
     }
 
-    /// Stage a batch with no WAL frame (nothing to order against `clear`'s
-    /// wal-held section, and it must not take the wal lock). The generation
-    /// is read now, after the lines were assembled.
+    /// Stage a batch with no WAL frame (read position: module doc).
     pub fn stage_unlearned(&self, lines: Vec<String>) -> PendingLines {
         PendingLines {
             generation: self.generation,
@@ -133,11 +128,9 @@ impl CommitLog {
         }
         let f = self.file.as_mut().expect("file set by preceding lines");
         let mut first_err: Option<io::Error> = None;
-        for line in &pending.lines {
-            let mut buf = Vec::with_capacity(line.len() + 1);
-            buf.extend_from_slice(line.as_bytes());
-            buf.push(b'\n');
-            if let Err(e) = f.write_all(&buf) {
+        for mut line in pending.lines {
+            line.push('\n');
+            if let Err(e) = f.write_all(line.as_bytes()) {
                 first_err.get_or_insert(e);
             }
         }
@@ -182,7 +175,6 @@ impl CommitLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::user_history::recovery::open_recovering;
     use std::sync::Mutex;
 
     /// A real `HistoryWal` behind a `Mutex`, because `stage_under_wal` and
@@ -196,11 +188,10 @@ mod tests {
     fn fx() -> Fx {
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
-        let (_h, wal, _r) = open_recovering(&cp, 1000).unwrap();
         Fx {
+            wal: Mutex::new(HistoryWal::new(&cp)),
             _dir: dir,
             cp,
-            wal: Mutex::new(wal),
         }
     }
 

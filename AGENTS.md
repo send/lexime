@@ -374,25 +374,19 @@ what a generic reviewer misses:
   mechanism it describes.) Findings re-raising any of these should point at the
   issues rather than proposing a fix here.
 - **The commit log's clear generation is a ticket checked at append (settled)**:
-  `CommitLog` (lex-core) can only be appended through a `PendingLines` that
-  carries the generation read when the batch was staged; `append` compares it
-  with the live value under the same mutex section as the write, and `wipe`
-  bumps it and unlinks (or truncates) in one section. Lock order is
-  wal -> commit_log, one way; `CommitLog` never takes the wal lock. A batch with
-  frames reads the generation under the wal lock, a frame-less (`learn=false`)
-  batch after assembling its lines — one branch in `stage`. Not re-opened:
+  mechanism, read positions and lock order are in the module doc of
+  `lex-core/src/user_history/commit_log.rs`. Not re-opened:
   (a) appending inside the wal critical section — frame-less batches would still
   need the wal lock, so identity auto-commits would queue behind all of clear
   (including its checkpoint fsync) and compaction, and the section would gain a
   file write; (b) a separate atomic for the generation — two copies, a window
   between them; (c) one read position for every batch — a learned commit would
   lose its log line while its learning survives; (d) a "clearing" flag — the
-  set / test window; (e) citing LXUD v2 decision #7 against it — that rejected a
-  counter between `clear` and compaction, which already share the gate, whereas
-  here the other party is an append that cannot share a lock with `clear`
-  without (a). A commit whose records were built just before a `clear` that
-  completes before its generation read is a post-clear commit (learning and log
-  line both stay), the accepted linearization of LXUD v2 approval record 2.
+  set / test window; (e) "a counter is redundant once there is a lock" — true
+  between `clear` and compaction, which share the gate, but an append cannot
+  share a lock with `clear` without (a). A commit whose records were built just
+  before a `clear` that completes before its generation read is a post-clear
+  commit (learning and log line both stay): the accepted linearization.
 - **The WAL's freeze flag is private to lex-core (settled)**: `HistoryWal`
   keeps `frozen` as a plain `bool`, read outside the WAL only by
   `OpenReport::appends_frozen` at open. An earlier revision of #317 shared it

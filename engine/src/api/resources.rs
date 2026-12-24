@@ -959,12 +959,8 @@ impl LexUserHistory {
     /// [`finish`](Self::finish) so a test can put a `clear_impl` between the
     /// two on one thread (#313).
     ///
-    /// Where the generation is read is the one `wal_records.is_empty()` branch
-    /// below: a batch with frames reads it under the wal lock, so its learning
-    /// and its log lines are ordered against `clear` (which holds the wal lock
-    /// from before its commit point) by the same linearization point; a batch
-    /// with no frame (`learn == false` only) never takes the wal lock and
-    /// reads it once its lines are assembled.
+    /// The `wal_records.is_empty()` branch below picks where the generation is
+    /// read; see the `commit_log` module doc for why there are two places.
     fn stage(self: &Arc<Self>, records: &[LearningRecord]) -> (PendingLines, Followup) {
         let now = crate::user_history::now_epoch();
         let mut wal_records: Vec<WalRecord> = Vec::new();
@@ -1034,9 +1030,6 @@ impl LexUserHistory {
             lock_recover(&self.commit_log).stage_unlearned(log_lines)
         } else {
             let mut wal = lock_recover(&self.wal);
-            // Read the generation first thing under the wal lock (the guard is
-            // the witness the type asks for). `clear` holds this lock across
-            // its commit point and its commit-log wipe.
             let pending = lock_recover(&self.commit_log).stage_under_wal(log_lines, &wal);
             // Reconcile the marker with what the projection wants, before this
             // batch touches the WAL. **This is where the projection's
@@ -1351,16 +1344,9 @@ impl LexUserHistory {
             *h = empty;
         }
 
-        // Commit-log wipe: bump the generation and unlink (or truncate) in one
-        // critical section of the commit_log mutex, so a batch staged before
-        // this point can never append after it (#313 / #287). Lock order is
-        // wal -> commit_log; `wal` is held (the guard is the witness).
-        //
-        // The commit-log has no startup scrub backstop (recovery never touches
-        // it), which is why a failed unlink falls back to truncation inside
-        // `wipe`; only a failure of both is deferred and surfaced.
+        // Lines staged before this point can never land after it (#313 /
+        // #287). Lock order: wal (held) -> commit_log.
         if let Err(e) = lock_recover(&self.commit_log).wipe(&wal) {
-            warn!("clear: commit-log wipe failed: {e}");
             deferred.get_or_insert(e.into());
         }
         // Privacy wipe: quarantined bytes and the v1 migration backup must
@@ -2046,7 +2032,7 @@ mod tests {
     /// the clear had already done.
     struct OrderProbeIo {
         commit_log: PathBuf,
-        inner: Arc<Mutex<Option<Arc<RwLock<UserHistory>>>>>,
+        inner: Arc<RwLock<UserHistory>>,
         seen: Arc<Mutex<Vec<(bool, bool)>>>,
     }
 
@@ -2062,9 +2048,7 @@ mod tests {
         }
         fn truncate_to_header(&mut self) -> std::io::Result<()> {
             let log_gone = !self.commit_log.exists();
-            let cell = self.inner.lock().unwrap();
-            let inner = cell.as_ref().expect("inner shared after construction");
-            let memory_empty = read_recover(inner).unigrams().next().is_none();
+            let memory_empty = read_recover(&self.inner).unigrams().next().is_none();
             self.seen.lock().unwrap().push((log_gone, memory_empty));
             Ok(())
         }
@@ -2074,17 +2058,16 @@ mod tests {
     fn test_clear_truncates_the_wal_last() {
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
-        let cell = Arc::new(Mutex::new(None));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let hist = hist_with_io(
+        let hist = open_hist(&cp);
+        *lock_recover(&hist.wal) = HistoryWal::with_io(
             &cp,
             Box::new(OrderProbeIo {
                 commit_log: commit_log_path(&cp),
-                inner: Arc::clone(&cell),
+                inner: Arc::clone(&hist.inner),
                 seen: Arc::clone(&seen),
             }),
         );
-        *cell.lock().unwrap() = Some(Arc::clone(&hist.inner));
 
         hist.apply_records(&[committed("きょう", "今日")]);
         assert!(commit_log_path(&cp).exists());
@@ -2095,8 +2078,7 @@ mod tests {
         assert_eq!(
             *seen,
             vec![(true, true)],
-            "at the WAL truncate: (commit-log already gone, memory already empty). \
-             PR-B adds the recovery artifacts to this probe"
+            "at the WAL truncate: (commit-log already gone, memory already empty)"
         );
     }
 
@@ -4347,15 +4329,7 @@ mod tests {
         // assembly + commit-log append (the identity auto-commit hot path).
         let mut udurs = Vec::with_capacity(1000);
         for i in 0..1000 {
-            let rec = LearningRecord::Committed {
-                reading: format!("みがくしゅう{i}"),
-                surface: format!("未学習{i}"),
-                segments: None,
-                rank: 0,
-                top1: None,
-                auto: true,
-                learn: false,
-            };
+            let rec = unlearned(&format!("みがくしゅう{i}"), &format!("未学習{i}"));
             let t = std::time::Instant::now();
             hist.apply_records(&[rec]);
             udurs.push(t.elapsed());
