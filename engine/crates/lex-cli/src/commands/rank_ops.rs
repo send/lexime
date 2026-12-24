@@ -583,13 +583,17 @@ pub struct BaselineDiff {
     pub lost_unlearned: usize,
     /// Learned selections that moved down, on or off the page (the learned
     /// part of the three `demoted_*` counts). `lost_learned +
-    /// demoted_learned == 0` is the check of admission's learned exemption,
-    /// against the same binary at `max_cost_gap = i64::MAX` with a copy of
-    /// the same history at the same `--now` (#420). A broken exemption shows
-    /// here, not as a loss: the learned injection puts a dropped learned
-    /// surface back, further down the list. Nonzero is not yet proof:
-    /// symbol placement reads `max_cost_gap` too and can move a symbol
-    /// above a learned surface, so rule that out first.
+    /// demoted_learned`, against the same binary at `max_cost_gap =
+    /// i64::MAX` with a copy of the same history at the same `--now`,
+    /// screens admission's learned exemption (#420): a learned surface
+    /// admission drops comes back further down (the learned injection), so
+    /// it shows here, not as a loss. A screen, not a proof, either way. A
+    /// dropped surface can come back at the same rank or higher when paths
+    /// above it were dropped too; and later stages that depend on what
+    /// admission kept can move a learned surface it did keep. A nonzero count
+    /// is a broken exemption when `explain` lists the surface in
+    /// `dropped_by_cost_gap`. The exemption itself is pinned by lex-core's
+    /// admission tests.
     pub demoted_learned: usize,
     /// On the first page before, present but off it now.
     pub demoted_off_page: usize,
