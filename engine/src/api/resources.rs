@@ -29,6 +29,8 @@ use super::{LexError, LexUserDictionary};
 // - `inner`: mutations are WAL-ahead (§5.2) — whatever half-state a panic
 //   left behind, a restart replays the durable frames and self-heals.
 //   `advance_applied_seq` is a monotonic max and cannot corrupt further.
+// - `commit_log`: the generation is a monotonic counter and the handle is
+//   either open or reopened on demand; both stay valid after a panic.
 // ---------------------------------------------------------------------------
 
 fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -2024,7 +2026,7 @@ mod tests {
         assert!(learned(&hist, "きょう").is_empty());
         assert!(
             !commit_log_path(&cp).exists(),
-            "every later step ran despite the truncate failure"
+            "the steps before the truncate had already run"
         );
     }
 
@@ -2032,8 +2034,16 @@ mod tests {
     /// the clear had already done.
     struct OrderProbeIo {
         commit_log: PathBuf,
+        artifact: PathBuf,
         inner: Arc<RwLock<UserHistory>>,
-        seen: Arc<Mutex<Vec<(bool, bool)>>>,
+        seen: Arc<Mutex<Vec<AtTruncate>>>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct AtTruncate {
+        commit_log_gone: bool,
+        artifact_gone: bool,
+        memory_empty: bool,
     }
 
     impl crate::user_history::wal::WalIo for OrderProbeIo {
@@ -2047,38 +2057,75 @@ mod tests {
             Ok(())
         }
         fn truncate_to_header(&mut self) -> std::io::Result<()> {
-            let log_gone = !self.commit_log.exists();
-            let memory_empty = read_recover(&self.inner).unigrams().next().is_none();
-            self.seen.lock().unwrap().push((log_gone, memory_empty));
+            self.seen.lock().unwrap().push(AtTruncate {
+                commit_log_gone: !self.commit_log.exists(),
+                artifact_gone: !self.artifact.exists(),
+                memory_empty: read_recover(&self.inner).unigrams().next().is_none(),
+            });
             Ok(())
         }
+    }
+
+    /// A history that has learned one entry and has one quarantined file next
+    /// to it, with an [`OrderProbeIo`] behind its WAL.
+    fn probed_hist(cp: &Path) -> (Arc<LexUserHistory>, Arc<Mutex<Vec<AtTruncate>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hist = open_hist(cp);
+        let artifact = cp.with_file_name("history.lxud.corrupt-1");
+        std::fs::write(&artifact, b"quarantined").unwrap();
+        *lock_recover(&hist.wal) = HistoryWal::with_io(
+            cp,
+            Box::new(OrderProbeIo {
+                commit_log: commit_log_path(cp),
+                artifact,
+                inner: Arc::clone(&hist.inner),
+                seen: Arc::clone(&seen),
+            }),
+        );
+        hist.apply_records(&[committed("きょう", "今日")]);
+        assert!(!learned(&hist, "きょう").is_empty());
+        (hist, seen)
     }
 
     #[test]
     fn test_clear_truncates_the_wal_last() {
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let hist = open_hist(&cp);
-        *lock_recover(&hist.wal) = HistoryWal::with_io(
-            &cp,
-            Box::new(OrderProbeIo {
-                commit_log: commit_log_path(&cp),
-                inner: Arc::clone(&hist.inner),
-                seen: Arc::clone(&seen),
-            }),
-        );
-
-        hist.apply_records(&[committed("きょう", "今日")]);
+        let (hist, seen) = probed_hist(&cp);
         assert!(commit_log_path(&cp).exists());
-        assert!(!learned(&hist, "きょう").is_empty());
 
         hist.clear_impl().unwrap();
-        let seen = seen.lock().unwrap();
         assert_eq!(
-            *seen,
-            vec![(true, true)],
-            "at the WAL truncate: (commit-log already gone, memory already empty)"
+            *seen.lock().unwrap(),
+            vec![AtTruncate {
+                commit_log_gone: true,
+                artifact_gone: true,
+                memory_empty: true,
+            }],
+        );
+    }
+
+    #[test]
+    fn test_a_failed_commit_log_wipe_does_not_stop_the_later_clear_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let (hist, seen) = probed_hist(&cp);
+        // A directory at the path defeats both the unlink and the truncate.
+        std::fs::remove_file(commit_log_path(&cp)).unwrap();
+        std::fs::create_dir(commit_log_path(&cp)).unwrap();
+
+        assert!(
+            hist.clear_impl().is_err(),
+            "the incomplete wipe is surfaced"
+        );
+        // The first entry only: the heal compaction may truncate again.
+        assert_eq!(
+            seen.lock().unwrap().first(),
+            Some(&AtTruncate {
+                commit_log_gone: false,
+                artifact_gone: true,
+                memory_empty: true,
+            }),
         );
     }
 

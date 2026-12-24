@@ -236,9 +236,9 @@ impl WalIo for FileWalIo {
     }
 
     fn truncate_to_header(&mut self) -> io::Result<()> {
-        // Drop the handle first and do not retain the new one: clear() may
-        // remove the file right after, and a retained handle would make a
-        // later append write to an unlinked inode.
+        // Drop the handle first and do not retain the new one: if the file is
+        // removed externally, a retained handle would make a later append
+        // write to an unlinked inode.
         self.file = None;
         ensure_parent_dir(&self.path)?;
         let mut f = File::create(&self.path)?;
