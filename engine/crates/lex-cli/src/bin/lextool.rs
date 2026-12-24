@@ -238,9 +238,10 @@ enum Command {
         /// second as the old one
         #[arg(long)]
         baseline: Option<String>,
-        /// Write a baseline (line index, timestamp, rank — no reading or
-        /// surface). The timestamps still record when you corrected the IME:
-        /// keep the file local, do not attach it to a PR or issue
+        /// Write a baseline (line index, timestamp, rank, whether the history
+        /// learns it — no reading or surface). The timestamps still record
+        /// when you corrected the IME: keep the file local, do not attach it
+        /// to a PR or issue
         #[arg(long)]
         emit_baseline: Option<String>,
         /// Replay only log lines from this 0-based index on (a window such as
@@ -1412,6 +1413,7 @@ fn print_replay_text(
         "rank>0 selections"
     };
     println!("=== Replay ({scope}: {}) ===", r.selections);
+    row("Learned (history)", r.learned);
     row(&format!("On page 1 (< {})", rank_ops::PAGE_SIZE), r.in_page);
     row("In list", r.in_list);
     row("Absent", r.absent);
@@ -1479,9 +1481,12 @@ fn print_replay_text(
         println!("=== Against baseline ===");
         for (label, n) in [
             ("Lost", d.lost),
+            ("  learned", d.lost_learned),
+            ("  not learned", d.lost_unlearned),
             ("Demoted off page", d.demoted_off_page),
             ("Demoted in page", d.demoted_in_page),
             ("Demoted below page", d.demoted_below_page),
+            ("  learned, any", d.demoted_learned),
             ("Improved", d.improved),
             ("Unchanged", d.unchanged),
             ("Only in current", d.only_current),
