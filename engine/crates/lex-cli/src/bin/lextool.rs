@@ -238,10 +238,9 @@ enum Command {
         /// second as the old one
         #[arg(long)]
         baseline: Option<String>,
-        /// Write a baseline (line index, timestamp, rank, whether the history
-        /// learns it — no reading or surface). The timestamps still record
-        /// when you corrected the IME: keep the file local, do not attach it
-        /// to a PR or issue
+        /// Write a baseline (line index, timestamp, rank — no reading or
+        /// surface). The timestamps still record when you corrected the IME:
+        /// keep the file local, do not attach it to a PR or issue
         #[arg(long)]
         emit_baseline: Option<String>,
         /// Replay only log lines from this 0-based index on (a window such as
@@ -1486,7 +1485,7 @@ fn print_replay_text(
             ("Demoted off page", d.demoted_off_page),
             ("Demoted in page", d.demoted_in_page),
             ("Demoted below page", d.demoted_below_page),
-            ("  learned, any", d.demoted_learned),
+            ("Demoted, learned", d.demoted_learned),
             ("Improved", d.improved),
             ("Unchanged", d.unchanged),
             ("Only in current", d.only_current),

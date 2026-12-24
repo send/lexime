@@ -4,9 +4,9 @@
 //!
 //! The commit log holds the user's personal input. Replay therefore returns
 //! counts ([`ReplayReport`]) and baseline lines ([`BaselineLine`]: line index,
-//! timestamp, rank, whether the history learns it) — never a reading or
-//! surface. The only way content leaves this module is the explicit `verbose`
-//! flag, which writes to stderr for local inspection.
+//! timestamp, rank) — never a reading or surface. The only way content leaves
+//! this module is the explicit `verbose` flag, which writes to stderr for
+//! local inspection.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -394,27 +394,18 @@ pub struct BaselineLine {
     /// current run over another set is refused, not counted as lost lines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_ranks: bool,
-    /// The `--history` the run had learns this selection's (reading,
-    /// surface) — see [`is_learned`]. Written only when true (a run without
-    /// history writes the file as before). [`diff_baseline`] reads it from
-    /// the current run's side.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// The run's history learns this selection ([`is_learned`]). Not part of
+    /// the file: [`diff_baseline`] takes it from the current run.
+    #[serde(skip)]
     pub learned: bool,
 }
 
-/// Whether `history` learns `surface` for `reading`: it is one of
-/// [`UserHistory::learned_surfaces`](lex_core::user_history::UserHistory::learned_surfaces)
-/// (positive boost at `now`), the set the list injects as learned. A path
-/// over `reading` with that surface has `whole_path_boost > 0`
-/// (`ScoredPath::is_learned`), so this is the selection the cost-gap
-/// admission exempts. Without history nothing is learned.
+/// Whether the context's history learns `surface` for `reading`: the boost a
+/// path's `whole_path_boost` is made of is positive, so this is a selection
+/// cost-gap admission exempts. Without history nothing is learned.
 fn is_learned(ctx: &ConversionContext<'_>, reading: &str, surface: &str) -> bool {
-    ctx.history.is_some_and(|h| {
-        h.history
-            .learned_surfaces(reading, h.now)
-            .iter()
-            .any(|(s, _)| s == surface)
-    })
+    ctx.history
+        .is_some_and(|h| h.history.unigram_boost(reading, surface, h.now) > 0)
 }
 
 /// Upper bounds (inclusive) of the cost-gap bins; the last bin is open.
@@ -583,22 +574,22 @@ pub struct BaselineDiff {
     /// Present before, absent now (`lost_learned + lost_unlearned`).
     pub lost: usize,
     /// Lost selections the current run's history learns
-    /// ([`BaselineLine::learned`]). Not the admission check by itself: a
-    /// learned path admission drops is put back by the learned injection
-    /// (`candidates/standard.rs` step 1.5), further down the list, so a
-    /// broken exemption shows in `demoted_learned` while this stays 0.
+    /// ([`BaselineLine::learned`]). Not a check of admission by itself: see
+    /// `demoted_learned`.
     pub lost_learned: usize,
     /// Lost selections it does not learn: never committed whole, or no
     /// longer in the history (evicted at capacity, deleted) — judged by
     /// price like any unlearned surface.
     pub lost_unlearned: usize,
     /// Learned selections that moved down, on or off the page (the learned
-    /// part of the three `demoted_*` counts). The exemption check of a
-    /// `--history` arm is `lost_learned + demoted_learned == 0` against the
-    /// same binary at `max_cost_gap = i64::MAX`, on a copy of the same
-    /// history at the same `--now`: admission exempts learned paths, so
-    /// anything else there is a bug (#420). Against another binary a learned
-    /// selection may move for other reasons.
+    /// part of the three `demoted_*` counts). `lost_learned +
+    /// demoted_learned == 0` is the check of admission's learned exemption,
+    /// against the same binary at `max_cost_gap = i64::MAX` with a copy of
+    /// the same history at the same `--now` (#420). A broken exemption shows
+    /// here, not as a loss: the learned injection puts a dropped learned
+    /// surface back, further down the list. Nonzero is not yet proof:
+    /// symbol placement reads `max_cost_gap` too and can move a symbol
+    /// above a learned surface, so rule that out first.
     pub demoted_learned: usize,
     /// On the first page before, present but off it now.
     pub demoted_off_page: usize,
@@ -881,27 +872,28 @@ pub fn diff_baseline(
             continue;
         };
         matched += 1;
-        if a.learned && matches!((was, a.rank), (Some(b), Some(r)) if r > b) {
-            d.demoted_learned += 1;
-        }
         match (was, a.rank) {
             (Some(_), None) => {
                 d.lost += 1;
-                if a.learned {
-                    d.lost_learned += 1;
-                } else {
-                    d.lost_unlearned += 1;
-                }
+                d.lost_learned += usize::from(a.learned);
             }
             (None, Some(_)) => d.improved += 1,
             (None, None) => d.unchanged += 1,
             (Some(b), Some(r)) if r == b => d.unchanged += 1,
             (Some(b), Some(r)) if r < b => d.improved += 1,
-            (Some(b), Some(_)) if b >= PAGE_SIZE => d.demoted_below_page += 1,
-            (Some(_), Some(r)) if r >= PAGE_SIZE => d.demoted_off_page += 1,
-            (Some(_), Some(_)) => d.demoted_in_page += 1,
+            (Some(b), Some(r)) => {
+                d.demoted_learned += usize::from(a.learned);
+                if b >= PAGE_SIZE {
+                    d.demoted_below_page += 1;
+                } else if r >= PAGE_SIZE {
+                    d.demoted_off_page += 1;
+                } else {
+                    d.demoted_in_page += 1;
+                }
+            }
         }
     }
+    d.lost_unlearned = d.lost - d.lost_learned;
     d.only_baseline = before_map.len() - matched;
     Ok(d)
 }
@@ -1120,19 +1112,13 @@ absent = ["x"]"#
         let after = [learned_lost, line(1, 11, None), learned_kept];
         let d = diff_baseline(&before, &after, 0, false).unwrap();
         assert_eq!((d.lost, d.lost_learned, d.lost_unlearned), (2, 1, 1));
-        // A baseline's own flag does not decide it.
-        let mut was_learned = line(1, 11, Some(2));
-        was_learned.learned = true;
-        let d = diff_baseline(&[was_learned], &[line(1, 11, None)], 0, false).unwrap();
-        assert_eq!((d.lost_learned, d.lost_unlearned), (0, 1));
-        // Written only when true, so a run without history writes as before.
+        // Not written to the baseline file.
         let json = serde_json::to_string(&after[0]).unwrap();
-        assert_eq!(json, r#"{"i":0,"t":10,"rank":null,"learned":true}"#);
-        assert!(serde_json::from_str::<BaselineLine>(&json).unwrap().learned);
+        assert_eq!(json, r#"{"i":0,"t":10,"rank":null}"#);
     }
 
     /// `replay` marks a selection learned exactly when the context's history
-    /// lists its surface among the reading's learned surfaces at `now`.
+    /// holds its (reading, surface).
     #[test]
     fn replay_marks_the_selections_the_history_learns() {
         use lex_core::dict::connection::ConnectionMatrix;
@@ -1155,9 +1141,7 @@ absent = ["x"]"#
         let mut h = UserHistory::new();
         h.record_at(&[("きょう".into(), "京".into())], NOW);
 
-        let dir =
-            std::env::temp_dir().join(format!("lexime_test_replay_learned_{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let dir = crate::dict_source::test_support::scratch("replay_learned");
         let log = dir.join("commit-log.jsonl");
         fs::write(
             &log,
