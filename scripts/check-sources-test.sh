@@ -128,10 +128,13 @@ expect "allowlist: a version the lock moved past" fail "  - foo 0.9.0" \
   "$(allowlist "$both"$'\nfoo = "0.9.0"')"
 expect "allowlist: a crate not in the lock" fail "  - gone 1.0.0" "$(allowlist "$both"$'\ngone = "1.0.0"')"
 expect "allowlist: a path crate is not a match" fail "  - local 0.1.0" "$(allowlist "$both"$'\nlocal = "0.1.0"')"
-# Lines the entry parser skips are refused, not ignored.
+# Lines that are not entries under [allow] are refused, not skipped.
 for line in 'gone "1"' 'gone = ""' '[other]' '  [allow]'; do
   expect "allowlist: unreadable line: $line" fail "  - $line" "$(allowlist "$both"$'\n'"$line")"
 done
+dir=$(allowlist "$both")
+printf 'gone = "1.0.0"\n[allow]\n%s\n' "$both" >"$dir/engine/quarantine-allowlist.toml"
+expect "allowlist: entry above [allow]" fail '  - gone = "1.0.0"' "$dir"
 # A stale entry fails even when the lock has not changed against the base (the
 # early exit), and not under SCREEN_POLICY_REF, where the two files come from
 # different trees.

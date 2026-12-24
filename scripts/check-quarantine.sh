@@ -82,38 +82,31 @@ elif [ -f "$ALLOWLIST" ]; then
 fi
 allowed=""
 if [ -n "$allowlist" ]; then
-    allowed=$(printf '%s\n' "$allowlist" | awk -F' *= *' '
-        /^\[allow\]/ { in_allow=1; next }
-        /^\[/ { in_allow=0 }
-        in_allow && /=/ {
-            sub(/ *#.*$/, "");
-            gsub(/"/, "", $1); gsub(/"/, "", $2);
-            gsub(/^[ \t]+/, "", $1); gsub(/[ \t]+$/, "", $1);
-            gsub(/^[ \t]+/, "", $2); gsub(/[ \t]+$/, "", $2);
-            if ($1 != "" && $2 != "") print $1 " " $2
+    # Only blanks, comments, [allow] and name = "version" under it. Any other
+    # line is refused rather than skipped: a skipped entry would escape the
+    # check below.
+    allowed=$(printf '%s\n' "$allowlist" | awk '
+        /^[ \t]*(#.*)?$/ { next }
+        /^\[allow\][ \t]*(#.*)?$/ { in_allow = 1; next }
+        in_allow && /^[A-Za-z0-9_-]+ *= *"[^"]+"[ \t]*(#.*)?$/ {
+            split($0, f, "\""); sub(/ *= *$/, "", f[1]); print f[1] " " f[2]; next
         }
-    ')
+        { print "  - " $0 > "/dev/stderr"; bad = 1 }
+        END { exit bad }
+    ') || {
+        echo "quarantine: FAIL $ALLOWLIST: the lines above are not name = \"version\" under [allow]"
+        exit 1
+    }
 fi
 
 # An entry that matches no locked package bypasses the quarantine for a version
-# nobody uses, and hides which entries are in force (#383): refuse it, as
-# cargo-deny does an unused advisory ignore. Before the early exit below, since
-# an entry goes stale without its crate being in the diff. Not under
-# SCREEN_POLICY_REF: there the allowlist is that ref's and the lock is the
-# working tree's, so a branch that bumps a crate and drops its entry would
-# fail; CI, which leaves it unset, checks the pair that merges.
-if [ -z "${SCREEN_POLICY_REF:-}" ] && [ -n "$allowlist" ]; then
-    # The parser above skips a line it cannot read, which would hide a stale
-    # entry from this check: only blanks, comments, [allow] and entries may be
-    # there.
-    unread=$(printf '%s\n' "$allowlist" |
-        grep -vE '^[[:space:]]*(#.*)?$|^\[allow\][[:space:]]*(#.*)?$|^[A-Za-z0-9_-]+ *= *"[^"]+"[[:space:]]*(#.*)?$') || true
-    if [ -n "$unread" ]; then
-        echo "quarantine: FAIL $ALLOWLIST lines that are not name = \"version\" under [allow]:"
-        printf '%s\n' "$unread" | sed 's/^/  - /'
-        exit 1
-    fi
-    unmatched=$(comm -23 <(printf '%s\n' "$allowed" | sed '/^$/d' | sort -u) <(printf '%s\n' "$current"))
+# nobody uses, and hides which entries are in force (#383): refuse it. Before
+# the early exit below, since an entry goes stale without its crate being in
+# the diff. Not under SCREEN_POLICY_REF: there the allowlist is that ref's and
+# the lock is the working tree's, so a branch that bumps a crate and drops its
+# entry would fail; CI, which leaves it unset, checks the pair that merges.
+if [ -z "${SCREEN_POLICY_REF:-}" ] && [ -n "$allowed" ]; then
+    unmatched=$(comm -23 <(printf '%s\n' "$allowed" | sort -u) <(printf '%s\n' "$current"))
     if [ -n "$unmatched" ]; then
         echo "quarantine: FAIL $ALLOWLIST entries matching no package in $LOCKFILE:"
         printf '%s\n' "$unmatched" | sed 's/^/  - /'
