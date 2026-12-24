@@ -111,7 +111,7 @@ printf '#!/bin/sh\nexit 1\n' >"$tmp/stub/curl"
 chmod +x "$tmp/stub/cargo" "$tmp/stub/curl"
 PATH="$tmp/stub:$PATH"
 export XDG_CACHE_HOME="$tmp/cache" GIT_CEILING_DIRECTORIES="$tmp"
-unset SCREEN_POLICY_REF
+unset SCREEN_POLICY_REF QUARANTINE_DAYS
 
 # allowlist <lines>: a tree with that [allow] table.
 allowlist() {
@@ -128,6 +128,10 @@ expect "allowlist: a version the lock moved past" fail "  - foo 0.9.0" \
   "$(allowlist "$both"$'\nfoo = "0.9.0"')"
 expect "allowlist: a crate not in the lock" fail "  - gone 1.0.0" "$(allowlist "$both"$'\ngone = "1.0.0"')"
 expect "allowlist: a path crate is not a match" fail "  - local 0.1.0" "$(allowlist "$both"$'\nlocal = "0.1.0"')"
+# Lines the entry parser skips are refused, not ignored.
+for line in 'gone "1"' 'gone = ""' '[other]' '  [allow]'; do
+  expect "allowlist: unreadable line: $line" fail "  - $line" "$(allowlist "$both"$'\n'"$line")"
+done
 # A stale entry fails even when the lock has not changed against the base (the
 # early exit), and not under SCREEN_POLICY_REF, where the two files come from
 # different trees.

@@ -102,8 +102,18 @@ fi
 # SCREEN_POLICY_REF: there the allowlist is that ref's and the lock is the
 # working tree's, so a branch that bumps a crate and drops its entry would
 # fail; CI, which leaves it unset, checks the pair that merges.
-if [ -z "${SCREEN_POLICY_REF:-}" ] && [ -n "$allowed" ]; then
-    unmatched=$(comm -23 <(printf '%s\n' "$allowed" | sort -u) <(printf '%s\n' "$current"))
+if [ -z "${SCREEN_POLICY_REF:-}" ] && [ -n "$allowlist" ]; then
+    # The parser above skips a line it cannot read, which would hide a stale
+    # entry from this check: only blanks, comments, [allow] and entries may be
+    # there.
+    unread=$(printf '%s\n' "$allowlist" |
+        grep -vE '^[[:space:]]*(#.*)?$|^\[allow\][[:space:]]*(#.*)?$|^[A-Za-z0-9_-]+ *= *"[^"]+"[[:space:]]*(#.*)?$') || true
+    if [ -n "$unread" ]; then
+        echo "quarantine: FAIL $ALLOWLIST lines that are not name = \"version\" under [allow]:"
+        printf '%s\n' "$unread" | sed 's/^/  - /'
+        exit 1
+    fi
+    unmatched=$(comm -23 <(printf '%s\n' "$allowed" | sed '/^$/d' | sort -u) <(printf '%s\n' "$current"))
     if [ -n "$unmatched" ]; then
         echo "quarantine: FAIL $ALLOWLIST entries matching no package in $LOCKFILE:"
         printf '%s\n' "$unmatched" | sed 's/^/  - /'
