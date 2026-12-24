@@ -1647,11 +1647,6 @@ impl LexUserHistory {
     }
 }
 
-/// Outcome of a single [`LexUserHistory::run_compact_impl`] pass, so callers
-/// can tell a durable checkpoint from a failed write. The boolean this
-/// replaced conflated "done" with "save failed", letting the durability-
-/// failure path (§5.4) consume the pending scrub and return without any
-/// durable checkpoint or guaranteed retry.
 /// What the wal section of [`LexUserHistory::stage`] decided for
 /// [`LexUserHistory::finish`] to schedule.
 struct Followup {
@@ -1662,6 +1657,11 @@ struct Followup {
     needs_threshold_compact: bool,
 }
 
+/// Outcome of a single [`LexUserHistory::run_compact_impl`] pass, so callers
+/// can tell a durable checkpoint from a failed write. The boolean this
+/// replaced conflated "done" with "save failed", letting the durability-
+/// failure path (§5.4) consume the pending scrub and return without any
+/// durable checkpoint or guaranteed retry.
 enum CompactOutcome {
     /// Durable checkpoint written and the WAL truncated to cover it. A failed
     /// *truncation* also lands here: the checkpoint is durable (the deletion
@@ -2008,7 +2008,7 @@ mod tests {
 
     #[test]
     fn test_a_failed_clear_does_not_drop_in_flight_lines() {
-        // A clear whose commit point fails changes nothing (L1274 contract):
+        // A clear whose commit point fails changes nothing:
         // the batch staged before it still belongs to a history that was
         // not erased, so its line is written.
         let dir = tempfile::tempdir().unwrap();

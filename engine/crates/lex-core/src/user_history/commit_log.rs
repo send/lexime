@@ -25,7 +25,7 @@
 //! wal guard parameters are *witnesses* (as in `deletion_gen_under_wal_lock`)
 //! that the caller already holds it, not something taken here.
 //!
-//! Read positions (§3-A of the plan): a batch with a WAL frame reads the
+//! Read positions: a batch with a WAL frame reads the
 //! generation under the wal lock ([`CommitLog::stage_under_wal`]) so its
 //! learning and its log lines share one linearization point with `clear`
 //! (which holds the wal lock from before its commit point); a batch with no
@@ -55,8 +55,8 @@ pub struct CommitLog {
 }
 
 /// Lines decided in one batch plus the generation they were decided in.
-/// Constructed only by [`CommitLog::stage_under_wal`] / [`stage_unlearned`]
-/// (`CommitLog::stage_unlearned`); consumed by [`CommitLog::append`].
+/// Constructed only by [`CommitLog::stage_under_wal`] and
+/// [`CommitLog::stage_unlearned`]; consumed by [`CommitLog::append`].
 #[must_use = "staged lines are dropped unless passed to CommitLog::append"]
 pub struct PendingLines {
     generation: u64,
