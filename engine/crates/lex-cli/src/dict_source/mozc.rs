@@ -733,8 +733,9 @@ mod tests {
         let result = MozcSource::download_file(&url, &dest);
         let len = fs::metadata(&dest).map(|m| m.len());
         fs::remove_dir_all(&dir).unwrap();
-        server.join().unwrap();
+        // Before the join: a client that never connected leaves accept() waiting.
         result.unwrap();
+        server.join().unwrap();
         assert_eq!(len.unwrap(), LEN as u64);
     }
 
