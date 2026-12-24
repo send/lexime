@@ -4161,11 +4161,36 @@ mod tests {
         }
         durs.sort();
         println!(
-            "apply_records Committed (20k entries, 2 readers): p50={:?} p95={:?} p99={:?} max={:?}",
+            "apply_records Committed (whole call; 20k entries, 2 readers): p50={:?} p95={:?} p99={:?} max={:?}",
             percentile(&durs, 0.50),
             percentile(&durs, 0.95),
             percentile(&durs, 0.99),
             durs.last().unwrap(),
+        );
+
+        // learn=false path: no WAL frame, so the whole call is the log-line
+        // assembly + commit-log append (the identity auto-commit hot path).
+        let mut udurs = Vec::with_capacity(1000);
+        for i in 0..1000 {
+            let rec = LearningRecord::Committed {
+                reading: format!("みがくしゅう{i}"),
+                surface: format!("未学習{i}"),
+                segments: None,
+                rank: 0,
+                top1: None,
+                auto: true,
+                learn: false,
+            };
+            let t = std::time::Instant::now();
+            hist.apply_records(&[rec]);
+            udurs.push(t.elapsed());
+        }
+        udurs.sort();
+        println!(
+            "apply_records learn=false (whole call): p50={:?} p99={:?} max={:?}",
+            percentile(&udurs, 0.50),
+            percentile(&udurs, 0.99),
+            udurs.last().unwrap(),
         );
 
         // Tombstone path (per-gesture F_FULLFSYNC).
@@ -4178,8 +4203,9 @@ mod tests {
         }
         tdurs.sort();
         println!(
-            "apply_records Tombstone (F_FULLFSYNC): p50={:?} max={:?}",
+            "apply_records Tombstone (F_FULLFSYNC): p50={:?} p99={:?} max={:?}",
             percentile(&tdurs, 0.50),
+            percentile(&tdurs, 0.99),
             tdurs.last().unwrap(),
         );
 
