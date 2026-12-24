@@ -2,6 +2,7 @@
 # Check that all dependency versions in Cargo.lock were published at least
 # QUARANTINE_DAYS ago. This protects against supply chain attacks where a
 # compromised version is detected and removed within a few days.
+# Also fails on an allowlist entry that matches no locked package.
 #
 # Usage: scripts/check-quarantine.sh [--all]
 #   --all: check all deps (default: only check deps changed vs main)
@@ -56,10 +57,10 @@ parse_lockfile() {
 }
 
 # Get deps to check (changed only, or all)
+current=$(current_deps | sort)
 if $CHECK_ALL; then
-    deps=$(current_deps)
+    deps="$current"
 else
-    current=$(current_deps | sort)
     # The vetted set to diff against: main, or SCREEN_POLICY_REF when set, so
     # a job that sets it trusts exactly one ref (see scripts/screen.sh).
     base_ref=${SCREEN_POLICY_REF:-origin/main}
@@ -69,11 +70,6 @@ else
     else
         deps="$current"
     fi
-fi
-
-if [ -z "$deps" ]; then
-    echo "quarantine: no new/changed deps to check"
-    exit 0
 fi
 
 # Parse allowlist: the working tree's, or with SCREEN_POLICY_REF set (see
@@ -97,6 +93,28 @@ if [ -n "$allowlist" ]; then
             if ($1 != "" && $2 != "") print $1 " " $2
         }
     ')
+fi
+
+# An entry that matches no locked package bypasses the quarantine for a version
+# nobody uses, and hides which entries are in force (#383): refuse it, as
+# cargo-deny does an unused advisory ignore. Before the early exit below, since
+# an entry goes stale without its crate being in the diff. Not under
+# SCREEN_POLICY_REF: there the allowlist is that ref's and the lock is the
+# working tree's, so a branch that bumps a crate and drops its entry would
+# fail; CI, which leaves it unset, checks the pair that merges.
+if [ -z "${SCREEN_POLICY_REF:-}" ] && [ -n "$allowed" ]; then
+    unmatched=$(comm -23 <(printf '%s\n' "$allowed" | sort -u) <(printf '%s\n' "$current"))
+    if [ -n "$unmatched" ]; then
+        echo "quarantine: FAIL $ALLOWLIST entries matching no package in $LOCKFILE:"
+        printf '%s\n' "$unmatched" | sed 's/^/  - /'
+        echo "Remove them (or correct the version)."
+        exit 1
+    fi
+fi
+
+if [ -z "$deps" ]; then
+    echo "quarantine: no new/changed deps to check"
+    exit 0
 fi
 
 now=$(date +%s)

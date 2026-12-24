@@ -1,16 +1,13 @@
 # Crates allowed to bypass the 7-day quarantine period.
 # Use this for security patches that must be adopted immediately.
 # Format: name = "version"
+# An entry matching no package in Cargo.lock fails the screen: remove it when the
+# lock moves on.
 
 [allow]
 # Own crate — TrieError non_exhaustive + InvalidVersion(u8) + InvalidStructure
 # (see supply-chain/audits.toml).
 lexime-trie = "0.5.0"
-# Fixes RUSTSEC-2026-0190 (unsound Error::downcast_mut()).
-anyhow = "1.0.103"
-# Fixes RUSTSEC-2026-0204 (invalid pointer deref in fmt::Display for
-# Atomic/Shared).
-crossbeam-epoch = "0.9.20"
 # Soundness fix: 0.2.16–0.2.18 are yanked (cargo audit fails on yanked);
 # 0.2.19 rejects macro inputs that broke the drop guarantee. Reached only
 # through tracing; lexime does not invoke the macro itself.
