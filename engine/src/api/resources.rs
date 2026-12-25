@@ -2107,6 +2107,50 @@ mod tests {
     }
 
     #[test]
+    fn test_clear_reports_a_symlinked_wal_and_leaves_its_target_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+        hist.apply_records(&[committed("きょう", "今日")]);
+        // A look-alike with a valid header, so an unguarded truncate or append
+        // through the link would be accepted and change it.
+        let wal_path = cp.with_extension("lxud.wal");
+        let target = dir.path().join("elsewhere.wal");
+        std::fs::copy(&wal_path, &target).unwrap();
+        let before = std::fs::read(&target).unwrap();
+        std::fs::remove_file(&wal_path).unwrap();
+        std::os::unix::fs::symlink(&target, &wal_path).unwrap();
+
+        assert!(hist.clear_impl().is_err(), "the WAL could not be truncated");
+        // Stable against the heal compaction clear posts: it meets the same
+        // link and refuses it too.
+        let _gate = hist.lock_gate();
+        assert!(learned(&hist, "きょう").is_empty());
+        assert_eq!(std::fs::read(&target).unwrap(), before);
+    }
+
+    #[test]
+    fn test_clear_reports_a_symlinked_commit_log_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+        hist.apply_records(&[committed("きょう", "今日")]);
+        let target = dir.path().join("elsewhere.jsonl");
+        std::fs::write(&target, b"keep\n").unwrap();
+        let _ = std::fs::remove_file(commit_log_path(&cp));
+        std::os::unix::fs::symlink(&target, commit_log_path(&cp)).unwrap();
+
+        assert!(
+            hist.clear_impl().is_err(),
+            "the target still holds what the log held"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep\n");
+        // The link is gone now; nothing is left to report. The clear parks on
+        // the gate until the heal compaction the first one posted is done.
+        assert!(hist.clear_impl().is_ok());
+    }
+
+    #[test]
     fn test_a_failed_commit_log_wipe_does_not_stop_the_later_clear_steps() {
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
