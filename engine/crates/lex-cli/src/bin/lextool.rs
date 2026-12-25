@@ -1412,6 +1412,7 @@ fn print_replay_text(
         "rank>0 selections"
     };
     println!("=== Replay ({scope}: {}) ===", r.selections);
+    row("Learned (history)", r.learned);
     row(&format!("On page 1 (< {})", rank_ops::PAGE_SIZE), r.in_page);
     row("In list", r.in_list);
     row("Absent", r.absent);
@@ -1479,9 +1480,12 @@ fn print_replay_text(
         println!("=== Against baseline ===");
         for (label, n) in [
             ("Lost", d.lost),
+            ("  learned", d.lost_learned),
+            ("  not learned", d.lost_unlearned),
             ("Demoted off page", d.demoted_off_page),
             ("Demoted in page", d.demoted_in_page),
             ("Demoted below page", d.demoted_below_page),
+            ("Demoted, learned", d.demoted_learned),
             ("Improved", d.improved),
             ("Unchanged", d.unchanged),
             ("Only in current", d.only_current),
