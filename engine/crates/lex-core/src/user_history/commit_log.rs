@@ -20,6 +20,12 @@
 //!   constructor, no `Clone`, and is `#[must_use]`; only `stage_*` makes one,
 //!   so a line cannot be appended with another batch's generation.
 //!
+//! **Regular files only.** The log is opened by name for append and for the
+//! wipe's truncate fallback, so both go through `persist::regular_only`: a
+//! symlink is never written through (its target is not ours) and a FIFO never
+//! blocks the caller. The wipe unlinks a symlink itself and reports `Err`,
+//! because the target still holds the lines.
+//!
 //! **Lock order: wal -> commit_log (one way).** `CommitLog` is plain file I/O
 //! behind a caller-owned `Mutex`; none of its methods takes the wal lock. The
 //! wal guard parameters are *witnesses* (as in `deletion_gen_under_wal_lock`)
@@ -328,7 +334,7 @@ mod tests {
     }
 
     /// Unlink and truncate both fail (a directory sits at the path: `unlink`
-    /// refuses it and `File::create` cannot open it): the wipe reports the
+    /// refuses it and the truncate cannot open it): the wipe reports the
     /// failure instead of claiming the log is gone, and still bumps.
     #[test]
     fn a_wipe_that_cannot_unlink_or_truncate_reports_the_error() {
