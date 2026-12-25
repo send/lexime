@@ -48,7 +48,17 @@ what a generic reviewer misses:
   APFS journals renames; the worst case of an unsynced rename is rolling
   back to the previous checkpoint, never corruption). Findings that couple
   rename-durability confirmation to WAL truncation or other behavior
-  re-litigate a settled design decision — do not raise them.
+  re-litigate a settled design decision — do not raise them. This is about
+  *renames*. An unlink that erases user input is different: rolling it back
+  puts the erased input back, so `clear` fsyncs the parent dir after the
+  physical sweep (still log-only on failure, since a retry cannot fix it).
+- **Sweep helpers (settled)**: `persist::remove_name` unlinks a name without
+  following it and reports a symlink (`Removed::Link`), because the target
+  keeps the bytes and the sweep must count it as left. `write_atomic` does
+  not unlink its own tmp on failure: the deletion marker treats an orphan tmp
+  as a landed claim (`FlushedNotRenamed`) or a malformed record that reads as
+  `Lost`, and removing it would weaken both; the checkpoint's tmp is
+  overwritten by the next save and removed by the clear sweep.
 - **User-dictionary recovery visibility (settled)**: a corrupt user_dict is
   quarantined and started empty (open no longer throws on corruption), and
   Swift records it as a dedicated `.userDictionaryDataLoss` case distinct from
