@@ -209,10 +209,20 @@ pub struct HistorySettings {
 /// log grows is not by itself a reason to raise it: each run also states
 /// (b1) on those rows.
 ///
-/// Earlier runs, for the record. They counted lost + pushed off page 1.
-/// The first compared against main before admission existed, close to the
-/// bound disabled; the next two compared against main at its default T,
-/// so at 8000 they show only what the change itself moved and are not
+/// Verdict, 2026-12-03 (#375): T = 8000, the incumbent, so no change.
+/// Measured on the shipping configuration, on main after #393's fix, over
+/// 1021 selections (1% = 10.21): lost 34 / 9 / 4 / 2 / 0 at 4000 to 12000.
+/// At 8000, (b1) 4 and (b1m) 9 pass, and so does (b3); at 4000 and 6000
+/// (b3) fails on one window. On the 445 rows before admission, lost is 4 at
+/// 8000 and 5 at 6000 (1% = 4.45): (b1) passes there too, (b1m) would not,
+/// but those rows are not the denominator of the rule. The unit symbols
+/// (#409, #411, #412, #414) moved prices after this run, so the evaluation
+/// is due again; 8000 stays until it is done.
+///
+/// Earlier runs, for the record. The first three counted lost + pushed off
+/// page 1. The first compared against main before admission existed, close
+/// to the bound disabled; the next two compared against main at its default
+/// T, so at 8000 they show only what the change itself moved and are not
 /// lost counts. They also applied a since-retired criterion, (b2′): at most
 /// 0.5% of selections in (T − 2000, T].
 /// - 2026-09-28: 443 selections, 4 at 8000 (5 at 6000).
@@ -225,10 +235,9 @@ pub struct HistorySettings {
 ///   4.45). (b3) fails at 6000 on a window and at 10000 and above on the
 ///   `さんど` history case, whose expected surface is re-decided in #393's
 ///   fix (not a veto until then). Not measured on a shipping configuration,
-///   so there is no verdict: 8000 is held, and the evaluation restarts on
-///   the shipping configuration after #393's fix.
+///   so it gave no verdict: 8000 was held until the 2026-12-03 run above.
 ///
-/// Re-run after a change that moves prices (#393, the Mozc pin #273), when
+/// Re-run after a change that moves prices (such as the Mozc pin #273), when
 /// a change to T is proposed, and re-check (b1m) every 200 new rank>0
 /// selections. Selections later removed with Fn+Delete still count as
 /// wanted, a bias of unknown size until deletions are logged (#394).
