@@ -20,6 +20,12 @@
 //!   constructor, no `Clone`, and is `#[must_use]`; only `stage_*` makes one,
 //!   so a line cannot be appended with another batch's generation.
 //!
+//! **Regular files only.** The log is opened by name for append and for the
+//! wipe's truncate fallback, so both go through `persist::regular_only`: a
+//! symlink is never written through (its target is not ours) and a FIFO never
+//! blocks the caller. The wipe unlinks a symlink itself and reports `Err`,
+//! because the target still holds the lines.
+//!
 //! **Lock order: wal -> commit_log (one way).** `CommitLog` is plain file I/O
 //! behind a caller-owned `Mutex`; none of its methods takes the wal lock. The
 //! wal guard parameters are *witnesses* (as in `deletion_gen_under_wal_lock`)
@@ -37,7 +43,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
-use crate::persist::ensure_parent_dir;
+use crate::persist::{ensure_parent_dir, regular_only, remove_name, Removed};
 use crate::user_history::wal::HistoryWal;
 
 /// The commit log's path for a given checkpoint path (same directory).
@@ -119,12 +125,12 @@ impl CommitLog {
             // logged event can precede any WAL append, so the parent
             // directory may not exist yet.
             ensure_parent_dir(&self.path)?;
-            self.file = Some(
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)?,
-            );
+            // Not through a link or a FIFO: the lines would land in the
+            // link's target, or the append would block.
+            self.file = Some(regular_only(
+                OpenOptions::new().create(true).append(true),
+                &self.path,
+            )?);
         }
         let f = self.file.as_mut().expect("file set by preceding lines");
         let mut first_err: Option<io::Error> = None;
@@ -146,25 +152,36 @@ impl CommitLog {
     /// append reopens (re-creates) the file instead of writing to an unlinked
     /// inode.
     ///
+    /// A symlink at the name is unlinked and the target is left alone: the
+    /// lines are still on disk there, so that is an `Err` naming the file
+    /// (the next append writes a regular file at the name).
+    ///
     /// If the unlink fails (an external reader, an unwritable parent dir) the
     /// file is truncated and synced instead — truncation needs only file
     /// write permission, and the commit log has no startup scrub backstop
-    /// (recovery never touches it). A failure of the truncate or of its
+    /// (recovery never touches it). The truncate opens through
+    /// `regular_only` without creating: it only runs while the name is still
+    /// there, and a FIFO must not hang it. A failure of the truncate or of its
     /// `sync_all` counts as the fallback failing; the unlink's error is
     /// returned. The generation is bumped regardless of the outcome.
     pub fn wipe(&mut self, _wal: &MutexGuard<'_, HistoryWal>) -> io::Result<()> {
         self.generation += 1;
         self.file = None;
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        match remove_name(&self.path) {
+            Ok(Removed::Gone) => Ok(()),
+            Ok(Removed::Link) => Err(io::Error::other(format!(
+                "{name} was a symlink: the link is removed but its target is not"
+            ))),
             Err(e) => {
                 tracing::warn!("clear: commit-log removal failed ({e}); truncating to scrub");
-                match File::create(&self.path).and_then(|f| f.sync_all()) {
+                let scrub = regular_only(OpenOptions::new().write(true).truncate(true), &self.path)
+                    .and_then(|f| f.sync_all());
+                match scrub {
                     Ok(()) => Ok(()),
                     Err(trunc) => {
                         tracing::warn!("clear: commit-log truncation also failed: {trunc}");
-                        Err(e)
+                        Err(io::Error::new(e.kind(), format!("{name}: {e}")))
                     }
                 }
             }
@@ -317,7 +334,7 @@ mod tests {
     }
 
     /// Unlink and truncate both fail (a directory sits at the path: `unlink`
-    /// refuses it and `File::create` cannot open it): the wipe reports the
+    /// refuses it and the truncate cannot open it): the wipe reports the
     /// failure instead of claiming the log is gone, and still bumps.
     #[test]
     fn a_wipe_that_cannot_unlink_or_truncate_reports_the_error() {
@@ -328,5 +345,80 @@ mod tests {
         let in_flight = log.stage_unlearned(lines(&["x"]));
         assert!(log.wipe(&wal).is_err());
         assert_eq!(log.append(in_flight).unwrap(), Appended::Stale);
+    }
+
+    fn mkfifo(path: &Path) {
+        let status = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+    }
+
+    // The FIFO cases below fail by hanging, not by a red assertion: an
+    // unguarded open or `File::create` waits for a reader.
+
+    #[test]
+    fn a_symlinked_log_is_not_appended_through_and_the_wipe_unlinks_only_the_link() {
+        let f = fx();
+        let mut log = CommitLog::open_lazy(&f.cp);
+        let target = f.cp.with_file_name("elsewhere.jsonl");
+        std::fs::write(&target, b"keep\n").unwrap();
+        std::os::unix::fs::symlink(&target, path_for(&f.cp)).unwrap();
+
+        let p = log.stage_unlearned(lines(&["a"]));
+        assert!(log.append(p).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep\n");
+
+        let wal = f.wal.lock().unwrap();
+        let err = log.wipe(&wal).unwrap_err();
+        assert!(err.to_string().contains("commit-log.jsonl"), "{err}");
+        assert!(std::fs::symlink_metadata(path_for(&f.cp)).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep\n");
+
+        // The name is free again: the next line lands in a regular file.
+        let p = log.stage_under_wal(lines(&["b"]), &wal);
+        assert_eq!(log.append(p).unwrap(), Appended::Written);
+        let meta = std::fs::symlink_metadata(path_for(&f.cp)).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(std::fs::read(path_for(&f.cp)).unwrap(), b"b\n");
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep\n");
+    }
+
+    #[test]
+    fn a_fifo_log_is_refused_by_append_and_removed_by_the_wipe() {
+        let f = fx();
+        let mut log = CommitLog::open_lazy(&f.cp);
+        mkfifo(&path_for(&f.cp));
+
+        let p = log.stage_unlearned(lines(&["a"]));
+        assert!(log.append(p).is_err());
+
+        let wal = f.wal.lock().unwrap();
+        log.wipe(&wal).unwrap();
+        assert!(std::fs::symlink_metadata(path_for(&f.cp)).is_err());
+    }
+
+    #[test]
+    fn the_truncate_fallback_does_not_block_on_a_fifo() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fx();
+        let mut log = CommitLog::open_lazy(&f.cp);
+        let wal = f.wal.lock().unwrap();
+        mkfifo(&path_for(&f.cp));
+
+        let parent = f.cp.parent().unwrap().to_path_buf();
+        let original = std::fs::metadata(&parent).unwrap().permissions();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if std::fs::write(parent.join("probe"), b"x").is_ok() {
+            std::fs::set_permissions(&parent, original).unwrap();
+            eprintln!("skipping: directory permissions are not enforced here");
+            return;
+        }
+        // The unlink is refused, so the fallback runs and must refuse the FIFO
+        // rather than wait on it.
+        let wiped = log.wipe(&wal);
+        std::fs::set_permissions(&parent, original).unwrap();
+        assert!(wiped.is_err());
     }
 }
