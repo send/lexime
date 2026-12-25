@@ -2,6 +2,8 @@ anyhow
 borsh
 bzip2-sys
 camino
+constant_time_eq
+cpufeatures
 crc32fast
 crossbeam-deque
 crossbeam-epoch

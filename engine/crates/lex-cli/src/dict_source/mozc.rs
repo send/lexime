@@ -11,6 +11,11 @@ use lex_core::dict::DictEntry;
 const MOZC_API_BASE: &str = "https://api.github.com/repos/google/mozc";
 const MOZC_RAW_BASE: &str = "https://raw.githubusercontent.com/google/mozc";
 
+/// Upper bound on one downloaded file, counted after gzip decoding. ureq's
+/// default of 10 MB is too small: connection_single_column.txt is ~36 MB
+/// decoded (2.5 MB on the wire).
+const MAX_DOWNLOAD_BYTES: u64 = 200 * 1024 * 1024;
+
 /// Mozc TSV dictionary source.
 ///
 /// File format: `reading\tleft_id\tright_id\tcost\tsurface`
@@ -29,6 +34,8 @@ impl MozcSource {
             .call()
             .map_err(|e| DictSourceError::Http(format!("{url}: {e}")))?
             .into_body()
+            .into_with_config()
+            .limit(MAX_DOWNLOAD_BYTES)
             .read_to_vec()
             .map_err(|e| DictSourceError::Http(format!("{url}: {e}")))?;
         let mut tmp_name = std::ffi::OsString::from(".");
@@ -695,6 +702,40 @@ impl MozcSource {
 mod tests {
     use super::*;
     use std::fs;
+
+    /// A body over ureq's 10 MB default is downloaded whole: the connection
+    /// matrix is ~36 MB, and ureq 3.5.2 counts it after decoding.
+    #[test]
+    fn download_file_accepts_a_body_over_ureqs_default_limit() {
+        use std::io::{BufRead, BufReader, Write};
+
+        const LEN: usize = 11 * 1024 * 1024;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file.txt", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            // The request, up to its blank line.
+            for line in BufReader::new(&conn).lines() {
+                if line.unwrap().is_empty() {
+                    break;
+                }
+            }
+            write!(conn, "HTTP/1.1 200 OK\r\nContent-Length: {LEN}\r\n\r\n").unwrap();
+            // The client hangs up early if it refuses the body: its error is
+            // the one to report, not this side's broken pipe.
+            let _ = conn.write_all(&vec![b'x'; LEN]);
+        });
+
+        let dir = crate::dict_source::test_support::scratch("mozc_download");
+        let dest = dir.join("file.txt");
+        let result = MozcSource::download_file(&url, &dest);
+        let len = fs::metadata(&dest).map(|m| m.len());
+        fs::remove_dir_all(&dir).unwrap();
+        // Before the join: a client that never connected leaves accept() waiting.
+        result.unwrap();
+        server.join().unwrap();
+        assert_eq!(len.unwrap(), LEN as u64);
+    }
 
     #[test]
     fn test_parse_mozc_tsv() {
