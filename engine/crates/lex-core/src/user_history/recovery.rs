@@ -27,7 +27,7 @@
 //! proves the frame was readable, not flushed.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
@@ -875,13 +875,20 @@ fn quarantine(path: &Path, quarantined: &mut Vec<PathBuf>) -> bool {
 
 /// Copy the v1 checkpoint bytes aside before migration overwrites the path.
 ///
+/// Written, not `fs::copy`'d: `copy` follows a symlink at the destination, and
+/// on macOS it clones the file and carries the source's mtime over, so a
+/// checkpoint untouched for 90 days produced a backup that `gc_v1_backup`
+/// (which runs right after) judged expired and deleted.
+///
 /// Best-effort by design (LXUD v2 decision #13): the backup is a manual
 /// rescue hatch for downgrades and migration bugs, **not** a correctness
 /// dependency, and migration proceeds whether or not it lands. Making it a
 /// precondition was tried and reverted — see the AGENTS.md settled note.
 fn backup_v1_checkpoint(checkpoint_path: &Path) {
     let dest = v1_backup_path(checkpoint_path);
-    if let Err(e) = fs::copy(checkpoint_path, &dest) {
+    let copied = fs::read(checkpoint_path)
+        .and_then(|bytes| persist::create_regular(&dest)?.write_all(&bytes));
+    if let Err(e) = copied {
         warn!("v1 checkpoint backup failed ({e}); continuing migration");
     }
 }
@@ -890,7 +897,7 @@ fn backup_v1_checkpoint(checkpoint_path: &Path) {
 /// land where replay can see them.
 fn repair_tail(wal_path: &Path, keep: usize) -> io::Result<()> {
     debug_assert!(keep >= WAL_HEADER_LEN);
-    let f = fs::OpenOptions::new().write(true).open(wal_path)?;
+    let f = persist::regular_only(fs::OpenOptions::new().write(true), wal_path)?;
     f.set_len(keep as u64)?;
     f.sync_data()?;
     Ok(())

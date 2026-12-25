@@ -206,6 +206,8 @@ pub(crate) fn tmp_path(path: &Path) -> PathBuf {
 }
 
 /// Create-or-truncate a path, refusing anything that is not a regular file.
+/// Used wherever a family file is written by name (the atomic-write tmp, the
+/// WAL's in-place truncation, the v1 backup), not only for tmp files.
 ///
 /// `File::create` resolves a symlink at the final component and truncates
 /// whatever it points at, and blocks indefinitely opening a FIFO that has no
@@ -227,7 +229,7 @@ pub(crate) fn tmp_path(path: &Path) -> PathBuf {
 /// Unix-only on purpose. A port would have to answer these for its own
 /// namespace, and a portable fallback would answer "no protection" silently.
 #[cfg(unix)]
-fn create_regular(path: &Path) -> io::Result<File> {
+pub(crate) fn create_regular(path: &Path) -> io::Result<File> {
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     regular_only(&mut opts, path)
@@ -263,19 +265,35 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
 /// Unix-only on purpose. A port would have to answer these for its own
 /// namespace, and a portable fallback would answer "no protection" silently.
 #[cfg(unix)]
-fn regular_only(opts: &mut fs::OpenOptions, path: &Path) -> io::Result<File> {
+pub(crate) fn regular_only(opts: &mut fs::OpenOptions, path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let f = opts
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    if !f.metadata()?.is_file() {
+        .open(path)
+        .map_err(|e| named(path, e))?;
+    if !f.metadata().map_err(|e| named(path, e))?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{} is not a regular file", path.display()),
+            format!("{} is not a regular file", file_label(path)),
         ));
     }
     Ok(f)
+}
+
+/// The file name alone: the directory is the user's data location and the
+/// name is what tells a log reader which member of the family refused.
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `e` with the file name prefixed, keeping its `ErrorKind` — callers branch
+/// on `NotFound` by kind.
+fn named(path: &Path, e: io::Error) -> io::Error {
+    io::Error::new(e.kind(), format!("{}: {e}", file_label(path)))
 }
 
 /// The directory holding `path`. A bare relative name ("history.lxud") has
@@ -526,5 +544,31 @@ mod tests {
         // module, which it deliberately does not have — it takes only paths
         // and bytes. What is pinned here is that the two *reachable* stages
         // are reported distinctly, which is what the caller branches on.
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refusal_names_the_file_and_keeps_the_error_kind() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // Callers tell "absent" from "unreadable" by kind.
+        let missing = dir.path().join("absent.wal");
+        let e = open_regular(&missing).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::NotFound);
+        assert!(e.to_string().contains("absent.wal"), "{e}");
+
+        // A link is refused inside the open itself.
+        let link = dir.path().join("linked.wal");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+        let e = create_regular(&link).unwrap_err();
+        assert!(e.to_string().contains("linked.wal"), "{e}");
+
+        // Opened fine, then refused by the fstat: named once, not twice.
+        let sub = dir.path().join("a-directory");
+        fs::create_dir(&sub).unwrap();
+        let e = open_regular(&sub).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(e.to_string().matches("a-directory").count(), 1, "{e}");
+        assert!(!e.to_string().contains(dir.path().to_str().unwrap()), "{e}");
     }
 }

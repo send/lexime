@@ -147,11 +147,12 @@ impl FileWalIo {
     fn open_file(&mut self) -> io::Result<&mut File> {
         if self.file.is_none() {
             ensure_parent_dir(&self.path)?;
-            let mut f = OpenOptions::new()
-                .read(true)
-                .create(true)
-                .append(true)
-                .open(&self.path)?;
+            // Through `regular_only`: a symlink at the WAL name would take
+            // the appends to its target, and a FIFO would swallow them.
+            let mut f = crate::persist::regular_only(
+                OpenOptions::new().read(true).create(true).append(true),
+                &self.path,
+            )?;
             let len = f.metadata()?.len();
             if len < WAL_HEADER_LEN as u64 {
                 if len != 0 {
@@ -241,7 +242,7 @@ impl WalIo for FileWalIo {
         // write to an unlinked inode.
         self.file = None;
         ensure_parent_dir(&self.path)?;
-        let mut f = File::create(&self.path)?;
+        let mut f = crate::persist::create_regular(&self.path)?;
         f.write_all(&WAL_HEADER)?;
         f.sync_data()?;
         // If create() made a new directory entry (file was removed

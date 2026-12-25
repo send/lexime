@@ -2801,3 +2801,131 @@ fn t10_merge_never_weakens_an_outstanding_claim() {
     write_marker(&f, DeletionBreach::Unflushed { seq: 9 });
     assert_eq!(marker_claim(&f.cp), Some(DeletionBreach::Lost));
 }
+
+// ---------------------------------------------------------------------------
+// Writes by name go through `regular_only` (#325)
+//
+// A hang is the failure mode of the FIFO cases below, not a red assertion: the
+// unguarded open (or `File::create`) waits for a reader.
+// ---------------------------------------------------------------------------
+
+fn mkfifo(path: &Path) {
+    let status = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success());
+}
+
+/// A file holding the WAL's real bytes (valid header plus frames), placed
+/// where a symlink at the WAL name would point. Without the guard an append
+/// through the link would be accepted, so a target that changes is the
+/// failure.
+fn wal_lookalike(f: &Fx) -> (PathBuf, Vec<u8>) {
+    let target = f.cp.parent().unwrap().join("elsewhere.wal");
+    let bytes = fs::read(&f.wal).unwrap();
+    fs::write(&target, &bytes).unwrap();
+    (target, bytes)
+}
+
+/// Open, then turn the WAL name into a symlink to a look-alike, so only the
+/// writer meets it (the startup read of a link or FIFO is a separate path).
+fn open_then_link_wal(f: &Fx) -> (HistoryWal, PathBuf, Vec<u8>) {
+    build_v2_state(f, false);
+    let (_, wal, _) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    let (target, bytes) = wal_lookalike(f);
+    fs::remove_file(&f.wal).unwrap();
+    std::os::unix::fs::symlink(&target, &f.wal).unwrap();
+    (wal, target, bytes)
+}
+
+#[test]
+fn a_symlinked_wal_is_not_appended_through() {
+    let f = fx();
+    let (mut wal, target, bytes) = open_then_link_wal(&f);
+
+    assert!(wal.append(&seg(D), T0 + 1).is_err());
+    assert!(wal.is_frozen(), "the refused append freezes the WAL");
+    assert_eq!(fs::read(&target).unwrap(), bytes, "the target is untouched");
+}
+
+#[test]
+fn a_symlinked_wal_is_not_truncated_through() {
+    let f = fx();
+    let (mut wal, target, bytes) = open_then_link_wal(&f);
+
+    assert!(wal.truncate_wal().is_err());
+    assert_eq!(fs::read(&target).unwrap(), bytes, "the target is untouched");
+    assert!(
+        fs::symlink_metadata(&f.wal)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is left for the user to remove"
+    );
+}
+
+#[test]
+fn a_fifo_wal_neither_swallows_appends_nor_blocks_the_truncate() {
+    let f = fx();
+    build_v2_state(&f, false);
+    let (_, mut wal, _) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    fs::remove_file(&f.wal).unwrap();
+    mkfifo(&f.wal);
+
+    // O_RDWR does not block on a FIFO, so an unguarded open "succeeds" and
+    // the frame vanishes into the pipe.
+    assert!(wal.append(&seg(D), T0 + 1).is_err());
+    assert!(wal.truncate_wal().is_err());
+}
+
+#[test]
+fn a_symlinked_wal_that_needs_tail_repair_is_not_written_through() {
+    let f = fx();
+    build_v2_state(&f, false);
+    cut_tail(&f.wal, 3);
+    let target = f.cp.parent().unwrap().join("elsewhere.wal");
+    fs::rename(&f.wal, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &f.wal).unwrap();
+    let bytes = fs::read(&target).unwrap();
+
+    let (_, wal, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    assert_eq!(report.wal_state, WalState::RepairFailed);
+    assert!(wal.is_frozen());
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        bytes,
+        "the torn tail was not cut in the target"
+    );
+}
+
+#[test]
+fn a_symlink_at_the_v1_backup_is_not_written_through() {
+    let f = fx();
+    write_v1_state(&f);
+    let target = f.cp.parent().unwrap().join("someone-elses-file");
+    fs::write(&target, b"not ours").unwrap();
+    std::os::unix::fs::symlink(&target, v1_backup_path(&f.cp)).unwrap();
+
+    let (_, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    assert!(report.migrated_from_v1, "the backup is best-effort");
+    assert_eq!(fs::read(&target).unwrap(), b"not ours");
+}
+
+#[test]
+fn a_v1_backup_of_a_stale_checkpoint_survives_the_gc_that_follows() {
+    // `fs::copy` clones on macOS and carries the source's mtime, so a v1
+    // checkpoint untouched for 90 days made a backup the GC at the end of the
+    // same open already considered expired.
+    let f = fx();
+    let v1_bytes = write_v1_state(&f);
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(91 * 24 * 60 * 60);
+    let file = fs::OpenOptions::new().write(true).open(&f.cp).unwrap();
+    file.set_times(fs::FileTimes::new().set_modified(old))
+        .unwrap();
+    drop(file);
+
+    let (_, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    assert!(report.migrated_from_v1);
+    assert_eq!(fs::read(v1_backup_path(&f.cp)).unwrap(), v1_bytes);
+}
