@@ -1,5 +1,4 @@
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -8,6 +7,7 @@ use tracing::warn;
 use crate::dict::connection::ConnectionMatrix;
 use crate::dict::{CompositeDictionary, Dictionary, TrieDictionary};
 use crate::session::LearningRecord;
+use crate::user_history::commit_log::{Appended, CommitLog, PendingLines};
 use crate::user_history::deletion_marker::{self, DeletionBreach, MarkerState};
 use crate::user_history::recovery::{CheckpointState, OpenReport, WalState};
 use crate::user_history::wal::{AppendError, HistoryWal, WalRecord};
@@ -29,6 +29,8 @@ use super::{LexError, LexUserDictionary};
 // - `inner`: mutations are WAL-ahead (§5.2) — whatever half-state a panic
 //   left behind, a restart replays the durable frames and self-heals.
 //   `advance_applied_seq` is a monotonic max and cannot corrupt further.
+// - `commit_log`: the generation is a monotonic counter and the handle is
+//   either open or reopened on demand; both stay valid after a panic.
 // ---------------------------------------------------------------------------
 
 fn lock_recover<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -428,38 +430,6 @@ impl From<&OpenReport> for LexHistoryOpenReport {
     }
 }
 
-/// Lazily-opened append handle for the commit log, mirroring HistoryWal.
-struct CommitLog {
-    path: PathBuf,
-    file: Option<std::fs::File>,
-}
-
-impl CommitLog {
-    fn append(&mut self, line: &str) -> std::io::Result<()> {
-        if self.file.is_none() {
-            // Mirror HistoryWal::open_file: on a fresh install the first
-            // logged event can precede any WAL append, so the parent
-            // directory may not exist yet.
-            if let Some(parent) = self.path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            self.file = Some(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&self.path)?,
-            );
-        }
-        let f = self.file.as_mut().expect("file set by preceding lines");
-        // Single write_all per line (payload + newline in one buffer) so a
-        // line can never be split even if the file handle is shared.
-        let mut buf = Vec::with_capacity(line.len() + 1);
-        buf.extend_from_slice(line.as_bytes());
-        buf.push(b'\n');
-        f.write_all(&buf)
-    }
-}
-
 #[uniffi::export]
 impl LexUserHistory {
     #[uniffi::constructor]
@@ -476,10 +446,7 @@ impl LexUserHistory {
         } else if !report.is_clean() {
             tracing::info!("user history recovery events: {report:?}");
         }
-        let commit_log = CommitLog {
-            path: cp.with_file_name("commit-log.jsonl"),
-            file: None,
-        };
+        let commit_log = CommitLog::open_lazy(cp);
         // A previous session's deletion that this startup's replay applied is
         // not settled: replay read the frame from the page cache, and the
         // flush that failed never happened. Seeding the ledger makes it what
@@ -984,6 +951,19 @@ impl LexUserHistory {
     /// but not in memory" self-heals via restart replay; the v1 direction
     /// (in memory but not on the WAL = loss) is structurally gone.
     pub(super) fn apply_records(self: &Arc<Self>, records: &[LearningRecord]) {
+        let (pending, followup) = self.stage(records);
+        self.finish(pending, followup);
+    }
+
+    /// First half of [`apply_records`](Self::apply_records): assemble the
+    /// commit-log lines, read the commit-log generation, and run the wal
+    /// critical section (WAL append, memory apply, raise). Split from
+    /// [`finish`](Self::finish) so a test can put a `clear_impl` between the
+    /// two on one thread (#313).
+    ///
+    /// The `wal_records.is_empty()` branch below picks where the generation is
+    /// read; see the `commit_log` module doc for why there are two places.
+    fn stage(self: &Arc<Self>, records: &[LearningRecord]) -> (PendingLines, Followup) {
         let now = crate::user_history::now_epoch();
         let mut wal_records: Vec<WalRecord> = Vec::new();
         let mut log_lines: Vec<String> = Vec::new();
@@ -1048,8 +1028,11 @@ impl LexUserHistory {
         // `Lost` absorbs, and two unflushed frames keep the higher seq.
         let mut durability_failed: Option<DeletionBreach> = None;
         let mut needs_threshold_compact = false;
-        if !wal_records.is_empty() {
+        let pending = if wal_records.is_empty() {
+            lock_recover(&self.commit_log).stage_unlearned(log_lines)
+        } else {
             let mut wal = lock_recover(&self.wal);
+            let pending = lock_recover(&self.commit_log).stage_under_wal(log_lines, &wal);
             // Reconcile the marker with what the projection wants, before this
             // batch touches the WAL. **This is where the projection's
             // correctness lives**; every other projection point is either
@@ -1225,11 +1208,29 @@ impl LexUserHistory {
                 seq.is_none() && matches!(record, WalRecord::Committed { .. })
             });
             self.raise_unpersisted(&wal, memory_only, durability_failed);
-        }
+            pending
+        };
 
-        for line in &log_lines {
-            self.append_commit_log(line);
-        }
+        (
+            pending,
+            Followup {
+                durability_failed,
+                scrub,
+                needs_threshold_compact,
+            },
+        )
+    }
+
+    /// Second half of [`apply_records`](Self::apply_records): the commit-log
+    /// append (dropped if a `clear` wiped the log since `stage`) and the
+    /// compaction scheduling the wal section asked for.
+    fn finish(self: &Arc<Self>, pending: PendingLines, followup: Followup) {
+        let Followup {
+            durability_failed,
+            scrub,
+            needs_threshold_compact,
+        } = followup;
+        self.append_commit_log(pending);
 
         if durability_failed.is_some() {
             // A Tombstone could not be made durable through the WAL. Write
@@ -1331,16 +1332,6 @@ impl LexUserHistory {
         // at the end.
         let mut deferred: Option<LexError> = None;
 
-        if let Err(e) = wal.truncate_wal() {
-            // The old frames remain on disk. They replay as skips (covered
-            // by the empty checkpoint), but a privacy wipe must not
-            // silently leave input strings behind — freeze appends (file
-            // state unknown) and surface the failure.
-            warn!("clear: WAL truncation failed: {e}");
-            wal.freeze();
-            deferred.get_or_insert(e.into());
-        }
-
         {
             let mut h = write_recover(&self.inner);
             // applied_seq carries over (§5.5 step 5); next_seq in the wal
@@ -1355,34 +1346,10 @@ impl LexUserHistory {
             *h = empty;
         }
 
-        // Drop the commit-log handle before removing the file so a later
-        // append reopens (re-creates) it instead of writing to an unlinked
-        // inode.
-        let commit_log_path = {
-            let mut log = lock_recover(&self.commit_log);
-            log.file = None;
-            log.path.clone()
-        };
-        match std::fs::remove_file(&commit_log_path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                // A privacy wipe must not leave input strings on disk, and
-                // the commit-log — unlike the WAL — has no startup scrub
-                // backstop (recovery never touches it). If it can't be
-                // unlinked (an external reader holds the inode, or the
-                // parent dir isn't writable), truncate it to zero instead:
-                // unlink needs parent-dir write while truncation needs only
-                // file write, so it can succeed where unlink can't, and
-                // zero-length scrubbing matches the WAL's own clear (§0
-                // excludes physical byte erasure). Only a failure of *both*
-                // is deferred and surfaced.
-                warn!("clear: commit-log removal failed ({e}); truncating to scrub");
-                if let Err(trunc) = std::fs::File::create(&commit_log_path) {
-                    warn!("clear: commit-log truncation also failed: {trunc}");
-                    deferred.get_or_insert(e.into());
-                }
-            }
+        // Lines staged before this point can never land after it (#313 /
+        // #287). Lock order: wal (held) -> commit_log.
+        if let Err(e) = lock_recover(&self.commit_log).wipe(&wal) {
+            deferred.get_or_insert(e.into());
         }
         // Privacy wipe: quarantined bytes and the v1 migration backup must
         // not survive a clear.
@@ -1390,6 +1357,22 @@ impl LexUserHistory {
             crate::user_history::recovery::remove_recovery_artifacts(wal.checkpoint_path())
         {
             warn!("clear: recovery-artifact removal failed: {e}");
+            deferred.get_or_insert(e.into());
+        }
+
+        // WAL truncate last, on purpose. Of the physical artifacts, only the
+        // WAL has a startup backstop: recovery sees the skipped frames (the
+        // empty checkpoint covers them) and recommends a compaction that
+        // rewrites the file. A crash between the commit point and here leaves
+        // the one artifact the next start will scrub, not the commit-log or
+        // the recovery artifacts, which nothing revisits.
+        if let Err(e) = wal.truncate_wal() {
+            // The old frames remain on disk. They replay as skips (covered
+            // by the empty checkpoint), but a privacy wipe must not
+            // silently leave input strings behind — freeze appends (file
+            // state unknown) and surface the failure.
+            warn!("clear: WAL truncation failed: {e}");
+            wal.freeze();
             deferred.get_or_insert(e.into());
         }
         drop(wal);
@@ -1431,18 +1414,22 @@ impl LexUserHistory {
         lock_recover(&self.compact_gate)
     }
 
-    /// Append one JSONL line to the commit log. Failures are logged and
-    /// swallowed — diagnostics must never break the commit path.
-    pub(super) fn append_commit_log(&self, line: &str) {
-        let mut log = match self.commit_log.lock() {
-            Ok(l) => l,
-            Err(e) => {
-                warn!("commit-log lock poisoned: {e}");
-                return;
+    /// Append the staged lines to the commit log. Failures are logged and
+    /// swallowed — diagnostics must never break the commit path. Lines staged
+    /// before a `clear` wiped the log are dropped (`Stale`), not written.
+    ///
+    /// The lock is `lock_recover` on purpose: the generation is a monotonic
+    /// `u64` that stays valid after a poisoning panic, so refusing to log
+    /// would only lose diagnostics for nothing.
+    pub(super) fn append_commit_log(&self, pending: PendingLines) {
+        match lock_recover(&self.commit_log).append(pending) {
+            Ok(Appended::Written) => {}
+            Ok(Appended::Stale) => {
+                tracing::debug!(
+                    "commit-log lines dropped: a clear intervened since they were staged"
+                );
             }
-        };
-        if let Err(e) = log.append(line) {
-            warn!("commit-log append failed: {e}");
+            Err(e) => warn!("commit-log append failed: {e}"),
         }
     }
 
@@ -1648,6 +1635,16 @@ impl LexUserHistory {
     }
 }
 
+/// What the wal section of [`LexUserHistory::stage`] decided for
+/// [`LexUserHistory::finish`] to schedule.
+struct Followup {
+    /// A Tombstone whose WAL durability failed: checkpoint synchronously.
+    durability_failed: Option<DeletionBreach>,
+    /// A Tombstone landed (physical scrub) or an append failed (heal).
+    scrub: bool,
+    needs_threshold_compact: bool,
+}
+
 /// Outcome of a single [`LexUserHistory::run_compact_impl`] pass, so callers
 /// can tell a durable checkpoint from a failed write. The boolean this
 /// replaced conflated "done" with "save failed", letting the durability-
@@ -1698,6 +1695,7 @@ fn commit_log_line(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn open_hist(cp: &Path) -> Arc<LexUserHistory> {
         LexUserHistory::open(cp.display().to_string()).unwrap()
@@ -1811,10 +1809,7 @@ mod tests {
             wal: Mutex::new(wal),
             compact_gate: Mutex::new(()),
             scrub_pending: AtomicBool::new(false),
-            commit_log: Mutex::new(CommitLog {
-                path: cp.with_file_name("commit-log.jsonl"),
-                file: None,
-            }),
+            commit_log: Mutex::new(CommitLog::open_lazy(cp)),
             report: OpenReport {
                 checkpoint_state: CheckpointState::Missing,
                 wal_state: WalState::Missing,
@@ -1871,10 +1866,7 @@ mod tests {
             wal: Mutex::new(HistoryWal::new(cp)),
             compact_gate: Mutex::new(()),
             scrub_pending: AtomicBool::new(false),
-            commit_log: Mutex::new(CommitLog {
-                path: cp.with_file_name("commit-log.jsonl"),
-                file: None,
-            }),
+            commit_log: Mutex::new(CommitLog::open_lazy(cp)),
             report,
             durability_ledger: AtomicU64::new(0),
             claims: Mutex::new(MarkerClaims::default()),
@@ -1903,6 +1895,22 @@ mod tests {
         assert_eq!(v["auto"], true);
     }
 
+    fn commit_log_path(cp: &Path) -> PathBuf {
+        crate::user_history::commit_log::path_for(cp)
+    }
+
+    fn unlearned(reading: &str, surface: &str) -> LearningRecord {
+        LearningRecord::Committed {
+            reading: reading.to_string(),
+            surface: surface.to_string(),
+            segments: None,
+            rank: 0,
+            top1: None,
+            auto: true,
+            learn: false,
+        }
+    }
+
     #[test]
     fn test_commit_log_append_and_clear() {
         let dir = tempfile::tempdir().unwrap();
@@ -1911,10 +1919,8 @@ mod tests {
         let cp = dir.path().join("nested").join("history.lxud");
         let hist = open_hist(&cp);
 
-        hist.append_commit_log(r#"{"t":1,"reading":"きょう","surface":"今日","rank":0}"#);
-        hist.append_commit_log(
-            r#"{"t":2,"reading":"きょう","surface":"京","rank":2,"top1":"今日"}"#,
-        );
+        hist.apply_records(&[committed("きょう", "今日")]);
+        hist.apply_records(&[committed("きょう", "京")]);
 
         let log_path = dir.path().join("nested").join("commit-log.jsonl");
         let content = std::fs::read_to_string(&log_path).unwrap();
@@ -1923,6 +1929,204 @@ mod tests {
         // clear() removes the commit log along with history data
         hist.clear_impl().unwrap();
         assert!(!log_path.exists(), "commit log should be removed by clear");
+    }
+
+    // -----------------------------------------------------------------------
+    // #313 / #287: a batch staged before a clear must not write its lines
+    // after it. `stage` -> `clear_impl` -> `finish` on one thread is the
+    // interleaving, with no timing involved.
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn test_clear_between_stage_and_finish_drops_the_lines_of_a_framed_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+
+        let (pending, followup) = hist.stage(&[committed("ひみつ", "秘密")]);
+        hist.clear_impl().unwrap();
+        hist.finish(pending, followup);
+
+        assert!(
+            !commit_log_path(&cp).exists(),
+            "the pre-clear batch's line must not recreate the commit log"
+        );
+        assert!(learned(&hist, "ひみつ").is_empty());
+        drop(hist);
+        assert!(learned(&open_hist(&cp), "ひみつ").is_empty());
+    }
+
+    #[test]
+    fn test_clear_between_stage_and_finish_drops_the_lines_of_an_unlearned_batch() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+
+        // learn=false only: no WAL frame, so no wal lock is ever taken.
+        let (pending, followup) = hist.stage(&[unlearned("ひみつ", "秘密")]);
+        hist.clear_impl().unwrap();
+        hist.finish(pending, followup);
+
+        assert!(!commit_log_path(&cp).exists());
+        assert!(learned(&hist, "ひみつ").is_empty());
+    }
+
+    #[test]
+    fn test_batches_staged_after_a_clear_keep_their_lines() {
+        for learn in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let cp = dir.path().join("history.lxud");
+            let hist = open_hist(&cp);
+            hist.apply_records(&[committed("まえ", "前")]);
+
+            hist.clear_impl().unwrap();
+            let rec = if learn {
+                committed("あと", "後")
+            } else {
+                unlearned("あと", "後")
+            };
+            let (pending, followup) = hist.stage(&[rec]);
+            hist.finish(pending, followup);
+
+            let content = std::fs::read_to_string(commit_log_path(&cp)).unwrap();
+            assert_eq!(content.lines().count(), 1, "only the post-clear line");
+            assert!(content.contains("あと") && !content.contains("まえ"));
+        }
+    }
+
+    #[test]
+    fn test_a_failed_clear_does_not_drop_in_flight_lines() {
+        // A clear whose commit point fails changes nothing:
+        // the batch staged before it still belongs to a history that was
+        // not erased, so its line is written.
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+
+        let (pending, followup) = hist.stage(&[committed("のこる", "残る")]);
+        block_checkpoint_write(&cp);
+        assert!(hist.clear_impl().is_err());
+        hist.finish(pending, followup);
+
+        let content = std::fs::read_to_string(commit_log_path(&cp)).unwrap();
+        assert!(content.contains("のこる"));
+    }
+
+    #[test]
+    fn test_clear_empties_memory_even_when_the_wal_truncate_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let io = FaultyIo::default();
+        let hist = hist_with_io(&cp, io.boxed());
+        hist.apply_records(&[committed("きょう", "今日")]);
+        assert!(!learned(&hist, "きょう").is_empty());
+
+        io.fail_truncates.store(true, Ordering::SeqCst);
+        assert!(hist.clear_impl().is_err());
+        assert!(learned(&hist, "きょう").is_empty());
+        assert!(
+            !commit_log_path(&cp).exists(),
+            "the steps before the truncate had already run"
+        );
+    }
+
+    /// Records, at the moment the WAL is truncated, what the earlier steps of
+    /// the clear had already done.
+    struct OrderProbeIo {
+        commit_log: PathBuf,
+        artifact: PathBuf,
+        inner: Arc<RwLock<UserHistory>>,
+        seen: Arc<Mutex<Vec<AtTruncate>>>,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct AtTruncate {
+        commit_log_gone: bool,
+        artifact_gone: bool,
+        memory_empty: bool,
+    }
+
+    impl crate::user_history::wal::WalIo for OrderProbeIo {
+        fn append(&mut self, _buf: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn sync_barrier(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn sync_full(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn truncate_to_header(&mut self) -> std::io::Result<()> {
+            self.seen.lock().unwrap().push(AtTruncate {
+                commit_log_gone: !self.commit_log.exists(),
+                artifact_gone: !self.artifact.exists(),
+                memory_empty: read_recover(&self.inner).unigrams().next().is_none(),
+            });
+            Ok(())
+        }
+    }
+
+    /// A history that has learned one entry and has one quarantined file next
+    /// to it, with an [`OrderProbeIo`] behind its WAL.
+    fn probed_hist(cp: &Path) -> (Arc<LexUserHistory>, Arc<Mutex<Vec<AtTruncate>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let hist = open_hist(cp);
+        let artifact = cp.with_file_name("history.lxud.corrupt-1");
+        std::fs::write(&artifact, b"quarantined").unwrap();
+        *lock_recover(&hist.wal) = HistoryWal::with_io(
+            cp,
+            Box::new(OrderProbeIo {
+                commit_log: commit_log_path(cp),
+                artifact,
+                inner: Arc::clone(&hist.inner),
+                seen: Arc::clone(&seen),
+            }),
+        );
+        hist.apply_records(&[committed("きょう", "今日")]);
+        assert!(!learned(&hist, "きょう").is_empty());
+        (hist, seen)
+    }
+
+    #[test]
+    fn test_clear_truncates_the_wal_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let (hist, seen) = probed_hist(&cp);
+        assert!(commit_log_path(&cp).exists());
+
+        hist.clear_impl().unwrap();
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![AtTruncate {
+                commit_log_gone: true,
+                artifact_gone: true,
+                memory_empty: true,
+            }],
+        );
+    }
+
+    #[test]
+    fn test_a_failed_commit_log_wipe_does_not_stop_the_later_clear_steps() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let (hist, seen) = probed_hist(&cp);
+        // A directory at the path defeats both the unlink and the truncate.
+        std::fs::remove_file(commit_log_path(&cp)).unwrap();
+        std::fs::create_dir(commit_log_path(&cp)).unwrap();
+
+        assert!(
+            hist.clear_impl().is_err(),
+            "the incomplete wipe is surfaced"
+        );
+        // The first entry only: the heal compaction may truncate again.
+        assert_eq!(
+            seen.lock().unwrap().first(),
+            Some(&AtTruncate {
+                commit_log_gone: false,
+                artifact_gone: true,
+                memory_empty: true,
+            }),
+        );
     }
 
     #[test]
@@ -4161,11 +4365,28 @@ mod tests {
         }
         durs.sort();
         println!(
-            "apply_records Committed (20k entries, 2 readers): p50={:?} p95={:?} p99={:?} max={:?}",
+            "apply_records Committed (whole call; 20k entries, 2 readers): p50={:?} p95={:?} p99={:?} max={:?}",
             percentile(&durs, 0.50),
             percentile(&durs, 0.95),
             percentile(&durs, 0.99),
             durs.last().unwrap(),
+        );
+
+        // learn=false path: no WAL frame, so the whole call is the log-line
+        // assembly + commit-log append (the identity auto-commit hot path).
+        let mut udurs = Vec::with_capacity(1000);
+        for i in 0..1000 {
+            let rec = unlearned(&format!("みがくしゅう{i}"), &format!("未学習{i}"));
+            let t = std::time::Instant::now();
+            hist.apply_records(&[rec]);
+            udurs.push(t.elapsed());
+        }
+        udurs.sort();
+        println!(
+            "apply_records learn=false (whole call): p50={:?} p99={:?} max={:?}",
+            percentile(&udurs, 0.50),
+            percentile(&udurs, 0.99),
+            udurs.last().unwrap(),
         );
 
         // Tombstone path (per-gesture F_FULLFSYNC).
@@ -4178,8 +4399,9 @@ mod tests {
         }
         tdurs.sort();
         println!(
-            "apply_records Tombstone (F_FULLFSYNC): p50={:?} max={:?}",
+            "apply_records Tombstone (F_FULLFSYNC): p50={:?} p99={:?} max={:?}",
             percentile(&tdurs, 0.50),
+            percentile(&tdurs, 0.99),
             tdurs.last().unwrap(),
         );
 

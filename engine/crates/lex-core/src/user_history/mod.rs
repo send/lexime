@@ -3,6 +3,7 @@
 //! Records confirmed conversions and uses frequency × recency scoring to
 //! promote learned candidates in subsequent sessions.
 
+pub mod commit_log;
 pub mod deletion_marker;
 mod persistence;
 pub mod recovery;
