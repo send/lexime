@@ -739,20 +739,18 @@ pub fn v1_backup_path(checkpoint_path: &Path) -> PathBuf {
     persist::suffixed(checkpoint_path, ".v1.bak")
 }
 
-/// Whether `name` (bytes, so a name that is not UTF-8 is still judged) is a
-/// sweepable member of the history family: it starts with `family_prefix`
-/// (`<checkpoint file name>.`, dot included) and is a quarantined file or a
-/// leftover temp, and is not `marker_tmp`.
+/// Whether `name` (bytes, so a name that is not UTF-8 is still judged), already
+/// known to be in the history family, is sweepable: a quarantined file or a
+/// leftover temp, and not `marker_tmp`. Family membership itself is
+/// [`persist::family_names`]'s to decide.
 ///
 /// Live members never match: the checkpoint, the WAL and the marker neither end
 /// in `.tmp` nor contain `.corrupt-`. The marker's tmp does end in `.tmp`, but
 /// it is half of the marker's logical record (a landed claim the reader merges
 /// in) and `clear_impl` retires it through the marker projection, the one
 /// writer that keeps the observed state in step.
-pub(super) fn is_sweepable(family_prefix: &[u8], marker_tmp: &[u8], name: &[u8]) -> bool {
-    name.starts_with(family_prefix)
-        && name != marker_tmp
-        && (persist::contains_corrupt_marker(name) || name.ends_with(b".tmp"))
+pub(super) fn is_sweepable(marker_tmp: &[u8], name: &[u8]) -> bool {
+    name != marker_tmp && (persist::contains_corrupt_marker(name) || name.ends_with(b".tmp"))
 }
 
 /// What [`remove_paths`] could not remove.
@@ -813,16 +811,10 @@ pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
     ];
     let mut left = remove_paths(&fixed);
 
-    let mut family_prefix = checkpoint_path
-        .file_name()
-        .unwrap_or_default()
-        .as_bytes()
-        .to_vec();
-    family_prefix.push(b'.');
     let marker_tmp = persist::tmp_path(&deletion_marker::marker_path(checkpoint_path));
-    let (mut listed, list_err) = persist::family_names(checkpoint_path, |name| {
-        is_sweepable(&family_prefix, marker_tmp_name(&marker_tmp), name)
-    });
+    let marker_tmp = marker_tmp.file_name().unwrap_or_default().as_bytes();
+    let (mut listed, list_err) =
+        persist::family_names(checkpoint_path, |name| is_sweepable(marker_tmp, name));
     listed.retain(|p| !fixed.contains(p));
     let enumerated = remove_paths(&listed);
     left.names.extend(enumerated.names);
@@ -845,11 +837,17 @@ pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
             left.names.join(", ")
         ));
     }
+    if let Some(e) = &left.first_err {
+        msg.push_str(&format!(" (first error: {e})"));
+    }
     if let Some(e) = &list_err {
         if !msg.is_empty() {
             msg.push_str("; ");
         }
-        let dir = checkpoint_path.parent().unwrap_or(Path::new("."));
+        let dir = match checkpoint_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
         msg.push_str(&format!(
             "listing {} failed ({e}); other artifacts may remain",
             dir.display()
@@ -861,10 +859,6 @@ pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
         .or(list_err.as_ref())
         .map_or(io::ErrorKind::Other, io::Error::kind);
     Err(io::Error::new(kind, msg))
-}
-
-fn marker_tmp_name(marker_tmp: &Path) -> &[u8] {
-    marker_tmp.file_name().unwrap_or_default().as_bytes()
 }
 
 /// Adapter over [`persist::quarantine`] for the checkpoint/WAL recovery

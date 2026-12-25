@@ -1675,7 +1675,6 @@ fn quarantine_listing_does_not_reach_a_longer_neighbour_name() {
 
 #[test]
 fn is_sweepable_judges_names_as_bytes() {
-    let prefix = b"user_history.lxud.";
     let marker_tmp = b"user_history.lxud.deletion-pending.tmp";
     let cases: &[(&[u8], bool)] = &[
         (b"user_history.lxud.corrupt-100", true),
@@ -1688,7 +1687,6 @@ fn is_sweepable_judges_names_as_bytes() {
         (b"user_history.lxud.\xff", false),
         (marker_tmp, false),
         (b"user_history.lxud.deletion-pending", false),
-        (b"user_history.lxudX.corrupt-1", false),
         (b"user_history.lxud", false),
         (b"user_history.lxud.wal", false),
         (b"user_history.lxud.bak", false),
@@ -1696,7 +1694,7 @@ fn is_sweepable_judges_names_as_bytes() {
     ];
     for (name, want) in cases {
         assert_eq!(
-            is_sweepable(prefix, marker_tmp, name),
+            is_sweepable(marker_tmp, name),
             *want,
             "{}",
             String::from_utf8_lossy(name)
@@ -1740,6 +1738,10 @@ fn the_error_names_what_is_left_and_how_many() {
     stubborn(&f.cp.with_file_name("user_history.lxud.corrupt-2"));
     let msg = remove_recovery_artifacts(&f.cp).unwrap_err().to_string();
     assert!(msg.contains("2 recovery artifact(s) remain"), "{msg}");
+    assert!(
+        msg.contains("(first error: "),
+        "the cause is reported too: {msg}"
+    );
     assert!(msg.contains("user_history.lxud.corrupt-1"), "{msg}");
     assert!(msg.contains("user_history.lxud.corrupt-2"), "{msg}");
 }
