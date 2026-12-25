@@ -121,7 +121,9 @@ jobs:
       # - Tool rules go in claude_args: v1 has no input of its own for them. The
       #   action adds its read, comment, CI and git tools, and acceptEdits
       #   lets it edit files in the workspace; no other build or gh command
-      #   is allowed.
+      #   is allowed. The mode is spelled out because the action's default is
+      #   auto, where a safety review may pass a command no rule covers, raw
+      #   cargo included.
       #   That is not a sandbox: `mise run lint` / `test` execute workspace
       #   code, so treat the bot as able to run anything with its tokens.
       #   `gh pr` is read-only here — pull-requests: write would otherwise
@@ -137,7 +139,8 @@ jobs:
       # pinned rustfmt.
       # CI's task-screen job (scripts/check-task-screen.py) holds the tool
       # list below to that: only exact `mise run <task>` of a screened (or
-      # non-building) task, and the read-only `gh pr view/diff/checks`. It
+      # non-building) task, and the read-only `gh pr view/diff/checks`. It also
+      # requires the acceptEdits mode, without which the list is no limit. It
       # does not read the rest of this file: another step, another input
       # (`settings`, `--settings`), or moving an env: entry widens the bot
       # just as well, so review those here.
@@ -146,11 +149,12 @@ jobs:
       # as does a branch behind main's baseline until main is merged into it.
       - name: Run Claude Code
         id: claude
-        uses: anthropics/claude-code-action@v1.0.90
+        uses: anthropics/claude-code-action@v1.0.298
         env:
           SCREEN_POLICY_REF: origin/main
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
           claude_args: >-
+            --permission-mode acceptEdits
             --allowedTools "Bash(mise run lint),Bash(mise run test),Bash(mise run fmt),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr checks:*)"

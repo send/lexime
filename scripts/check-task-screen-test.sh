@@ -170,6 +170,20 @@ an unquoted list|Bash(gh pr checks:*)"|Bash(gh pr checks:*)" --allowedTools Bash
 a value after the list|Bash(gh pr checks:*)"|Bash(gh pr checks:*)" "Bash(cargo build:*)"
 CASES
 
+# Without acceptEdits the action runs in auto mode, where the list is no limit.
+while IFS='|' read -r name new; do
+  d=$(fixture)
+  edit "$d/$yml" '--permission-mode acceptEdits' "$new"
+  expect "bot mode: $name" "claude_args must set --permission-mode acceptEdits" "$d"
+done <<'CASES'
+not set|
+auto|--permission-mode auto
+a second one, which wins|--permission-mode acceptEdits --permission-mode=auto
+CASES
+d=$(fixture)
+edit "$d/$yml" '--allowedTools' $'--dangerously-skip-permissions\n            --allowedTools'
+expect "bot mode: permission checks off" "skipping permission checks" "$d"
+
 if [[ $fails -gt 0 ]]; then
   echo "check-task-screen-test: $fails failed"
   exit 1
