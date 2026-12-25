@@ -1316,12 +1316,12 @@ impl LexUserHistory {
         // everything would leave a standing "a deletion did not persist"
         // warning on a history that provably holds nothing.
         //
-        // Not routed through `remove_recovery_artifacts`: that helper returns
-        // on its first error and only reaches the `.corrupt-*` files
-        // afterwards, so a marker that refuses to unlink would skip the
-        // deletion of files that do hold the user's input text. This one holds
-        // none (magic, version, flags, a seq), which is also why its failure
-        // stays a log line rather than joining `deferred`.
+        // Not routed through `remove_recovery_artifacts`: the marker's state
+        // is observed through `claims.flushed`, which this projection is the
+        // one writer of, so a sweep unlinking it behind that would leave the
+        // observation stale. It holds no user text (magic, version, flags, a
+        // seq), which is also why its failure stays a log line rather than
+        // joining `deferred`.
         self.cover_unpersisted(&wal, covered_gen);
         let marker_stuck = lock_recover(&self.claims).flushed != MarkerState::Absent;
 
@@ -1351,8 +1351,9 @@ impl LexUserHistory {
         if let Err(e) = lock_recover(&self.commit_log).wipe(&wal) {
             deferred.get_or_insert(e.into());
         }
-        // Privacy wipe: quarantined bytes and the v1 migration backup must
-        // not survive a clear.
+        // Privacy wipe: quarantined bytes, leftover temps and the v1
+        // migration backup must not survive a clear. Syncs the directory
+        // itself, so the unlinks above it are covered too.
         if let Err(e) =
             crate::user_history::recovery::remove_recovery_artifacts(wal.checkpoint_path())
         {

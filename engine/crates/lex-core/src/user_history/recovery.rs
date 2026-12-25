@@ -28,6 +28,7 @@
 
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
@@ -738,41 +739,132 @@ pub fn v1_backup_path(checkpoint_path: &Path) -> PathBuf {
     persist::suffixed(checkpoint_path, ".v1.bak")
 }
 
-/// Remove recovery artifacts (`.v1.bak`, `.corrupt-*`, stray `.tmp`) for
-/// this history family. `clear()` calls this: a privacy wipe must not leave
-/// rescued bytes behind.
+/// Whether `name` (bytes, so a name that is not UTF-8 is still judged) is a
+/// sweepable member of the history family: it starts with `family_prefix`
+/// (`<checkpoint file name>.`, dot included) and is a quarantined file or a
+/// leftover temp, and is not `marker_tmp`.
 ///
-/// Deliberately **not** the sweep for the unpersisted-deletion marker, even
-/// though that is a family member too: this returns on its first non-NotFound
-/// error and only reaches the `.corrupt-*` files afterwards, so letting a
-/// stubborn 16-byte sidecar that holds no user text stand in front of files
-/// that hold plenty would be the wrong trade. `clear_impl` removes the marker
-/// itself. (The same fail-fast shape means a stubborn `.v1.bak` can already
-/// block the quarantine sweep, which does hold user text — a pre-existing
-/// weakness of this helper, not one the marker introduces.)
+/// Live members never match: the checkpoint, the WAL and the marker neither end
+/// in `.tmp` nor contain `.corrupt-`. The marker's tmp does end in `.tmp`, but
+/// it is half of the marker's logical record (a landed claim the reader merges
+/// in) and `clear_impl` retires it through the marker projection, the one
+/// writer that keeps the observed state in step.
+pub(super) fn is_sweepable(family_prefix: &[u8], marker_tmp: &[u8], name: &[u8]) -> bool {
+    name.starts_with(family_prefix)
+        && name != marker_tmp
+        && (persist::contains_corrupt_marker(name) || name.ends_with(b".tmp"))
+}
+
+/// What [`remove_paths`] could not remove.
+#[derive(Default)]
+pub(super) struct Leftover {
+    /// The first error, if any path failed outright.
+    pub(super) first_err: Option<io::Error>,
+    /// Names still holding bytes: the ones that failed, and symlinks, which
+    /// were unlinked but whose targets were not.
+    pub(super) names: Vec<String>,
+}
+
+/// Try every path; none is skipped because an earlier one failed, since each
+/// holds user text and they are independent of each other.
+pub(super) fn remove_paths(paths: &[PathBuf]) -> Leftover {
+    let mut left = Leftover::default();
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match persist::remove_name(path) {
+            Ok(persist::Removed::Absent | persist::Removed::File) => {}
+            Ok(persist::Removed::Link) => left.names.push(format!("{name} (link target kept)")),
+            Err(e) => {
+                left.first_err.get_or_insert(e);
+                left.names.push(name);
+            }
+        }
+    }
+    left
+}
+
+/// Remove the non-live members of this history family that lexime creates
+/// (`.v1.bak`, `.corrupt-*`, `<cp>.tmp`, `<cp>.wal.tmp`, the v1 `<stem>.tmp`),
+/// then fsync the directory. `clear()` calls this: a privacy wipe must not
+/// leave rescued or half-written bytes behind. Copies a user made by hand
+/// (`*.bak`) and the marker (see [`is_sweepable`]) are not touched.
+///
+/// Two stages, fixed names first and then one directory listing for the
+/// rest, so a listing that fails does not hide the fixed names. Every path is
+/// tried; `Err` names what is left and how many. File names are fixed
+/// patterns, never user text. A symlink counts as left: it is unlinked but its
+/// target is not ours to follow.
+///
+/// The directory is fsynced even when something is left, and only logged on
+/// failure: an unlink that rolls back after a crash puts the erased input back,
+/// but a failed fsync cannot be retried into success.
 pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
-    for path in [
+    let fixed = [
         v1_backup_path(checkpoint_path),
         persist::tmp_path(checkpoint_path),
+        persist::tmp_path(&wal_path_for(checkpoint_path)),
         // The v1 writer used `with_extension("tmp")` (`user_history.tmp`):
         // a pre-upgrade crash before rename can leave a full serialized
         // history copy under that name.
         checkpoint_path.with_extension("tmp"),
-    ] {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+    ];
+    let mut left = remove_paths(&fixed);
+
+    let mut family_prefix = checkpoint_path
+        .file_name()
+        .unwrap_or_default()
+        .as_bytes()
+        .to_vec();
+    family_prefix.push(b'.');
+    let marker_tmp = persist::tmp_path(&deletion_marker::marker_path(checkpoint_path));
+    let (mut listed, list_err) = persist::family_names(checkpoint_path, |name| {
+        is_sweepable(&family_prefix, marker_tmp_name(&marker_tmp), name)
+    });
+    listed.retain(|p| !fixed.contains(p));
+    let enumerated = remove_paths(&listed);
+    left.names.extend(enumerated.names);
+    if left.first_err.is_none() {
+        left.first_err = enumerated.first_err;
     }
-    for path in persist::quarantined_files(checkpoint_path) {
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
+
+    if !persist::sync_parent_dir(checkpoint_path) {
+        warn!("clear: directory sync after the artifact sweep failed; unlinks may not be durable");
     }
-    Ok(())
+
+    if left.names.is_empty() && list_err.is_none() {
+        return Ok(());
+    }
+    let mut msg = String::new();
+    if !left.names.is_empty() {
+        msg.push_str(&format!(
+            "{} recovery artifact(s) remain: {}",
+            left.names.len(),
+            left.names.join(", ")
+        ));
+    }
+    if let Some(e) = &list_err {
+        if !msg.is_empty() {
+            msg.push_str("; ");
+        }
+        let dir = checkpoint_path.parent().unwrap_or(Path::new("."));
+        msg.push_str(&format!(
+            "listing {} failed ({e}); other artifacts may remain",
+            dir.display()
+        ));
+    }
+    let kind = left
+        .first_err
+        .as_ref()
+        .or(list_err.as_ref())
+        .map_or(io::ErrorKind::Other, io::Error::kind);
+    Err(io::Error::new(kind, msg))
+}
+
+fn marker_tmp_name(marker_tmp: &Path) -> &[u8] {
+    marker_tmp.file_name().unwrap_or_default().as_bytes()
 }
 
 /// Adapter over [`persist::quarantine`] for the checkpoint/WAL recovery

@@ -355,31 +355,102 @@ pub(crate) fn quarantine(path: &Path, ts: u64) -> Quarantine {
     Quarantine::Failed
 }
 
-/// All `<name>.corrupt-*` files in the same directory as `path`.
-pub(crate) fn quarantined_files(path: &Path) -> Vec<PathBuf> {
+/// Names in the same directory as `path` that start with `<file name>.` and
+/// satisfy `select` (which sees the whole name as bytes, so a name that is not
+/// UTF-8 is still judged rather than skipped).
+///
+/// Returns what could be listed together with the first listing error: a
+/// failed `read_dir` or one unreadable entry must not hide the names that were
+/// read, and must not read as "nothing there" either. A directory that does
+/// not exist is an empty family, not an error.
+///
+/// The prefix carries the dot on purpose: without it `user_history.lxud`
+/// also matches `user_history.lxudX…`, which is someone else's file.
+pub(crate) fn family_names(
+    path: &Path,
+    select: impl Fn(&[u8]) -> bool,
+) -> (Vec<PathBuf>, Option<io::Error>) {
+    use std::os::unix::ffi::OsStrExt;
+
     let parent = match path.parent() {
         // Bare relative name ("history.lxud"): parent is "" = the current
         // directory; read_dir("") would fail and hide quarantine files from
         // rotation and the clear() privacy wipe.
         Some(p) if p.as_os_str().is_empty() => Path::new("."),
         Some(p) => p,
-        None => return Vec::new(),
+        None => return (Vec::new(), None),
     };
-    let Some(prefix) = path.file_name().and_then(|n| n.to_str()) else {
-        return Vec::new();
+    let Some(file_name) = path.file_name() else {
+        return (Vec::new(), None);
     };
-    let Ok(entries) = fs::read_dir(parent) else {
-        return Vec::new();
+    let mut prefix = file_name.as_bytes().to_vec();
+    prefix.push(b'.');
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (Vec::new(), None),
+        Err(e) => return (Vec::new(), Some(e)),
     };
-    entries
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(prefix) && name.contains(".corrupt-"))
-        })
-        .map(|e| e.path())
-        .collect()
+    let mut names = Vec::new();
+    let mut first_err = None;
+    for entry in entries {
+        match entry {
+            Ok(e) => {
+                let name = e.file_name();
+                let bytes = name.as_bytes();
+                if bytes.starts_with(&prefix) && select(bytes) {
+                    names.push(e.path());
+                }
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    (names, first_err)
+}
+
+/// All `<name>.corrupt-*` files in the same directory as `path`. A listing
+/// error is dropped: rotation is housekeeping, and the clear sweep that must
+/// not miss anything lists through [`family_names`] itself.
+pub(crate) fn quarantined_files(path: &Path) -> Vec<PathBuf> {
+    family_names(path, contains_corrupt_marker).0
+}
+
+/// Whether a file name (as bytes) carries the `.corrupt-` quarantine marker.
+pub(crate) fn contains_corrupt_marker(name: &[u8]) -> bool {
+    const MARKER: &[u8] = b".corrupt-";
+    name.windows(MARKER.len()).any(|w| w == MARKER)
+}
+
+/// What [`remove_name`] found at the path.
+pub(crate) enum Removed {
+    /// Nothing was there.
+    Absent,
+    /// A non-link entry was unlinked.
+    File,
+    /// A symlink was unlinked. Its target is untouched, so whatever the target
+    /// holds is still on disk.
+    Link,
+}
+
+/// Unlink `path` without following it, and say whether it was a link.
+///
+/// `remove_file` already removes a link rather than its target; what a caller
+/// that wants the bytes gone needs to know is that this time it did not reach
+/// them. A link placed between the `symlink_metadata` and the unlink goes
+/// unreported, but the unlink still touches only the link.
+pub(crate) fn remove_name(path: &Path) -> io::Result<Removed> {
+    let is_link = match fs::symlink_metadata(path) {
+        Ok(m) => m.file_type().is_symlink(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Removed::Absent),
+        Err(e) => return Err(e),
+    };
+    match fs::remove_file(path) {
+        Ok(()) if is_link => Ok(Removed::Link),
+        Ok(()) => Ok(Removed::File),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Removed::Absent),
+        Err(e) => Err(e),
+    }
 }
 
 /// Keep only the newest `keep` quarantined files (by epoch in the file name) so
