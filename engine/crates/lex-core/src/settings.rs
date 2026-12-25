@@ -209,15 +209,15 @@ pub struct HistorySettings {
 /// log grows is not by itself a reason to raise it: each run also states
 /// (b1) on those rows.
 ///
-/// Verdict, 2026-12-03 (#375): T = 8000, the incumbent, so no change.
-/// Measured on the shipping configuration, on main after #393's fix, over
-/// 1021 selections (1% = 10.21): lost 34 / 9 / 4 / 2 / 0 at 4000 to 12000.
-/// At 8000, (b1) 4 and (b1m) 9 pass, and so does (b3); at 4000 and 6000
-/// (b3) fails on one window. On the 445 rows before admission, lost is 4 at
-/// 8000 and 5 at 6000 (1% = 4.45): (b1) passes there too, (b1m) would not,
-/// but those rows are not the denominator of the rule. The unit symbols
-/// (#409, #411, #412, #414) moved prices after this run, so the evaluation
-/// is due again; 8000 stays until it is done.
+/// Latest run, 2026-12-25 (#375): no T on the grid passes, so 8000 is held.
+/// Measured on the shipping configuration, on main after the unit symbols
+/// (#409, #411, #412, #414), over 1164 selections (1% = 11.64): lost
+/// 39 / 12 / 4 / 2 / 0 at 4000 to 12000. 8000 fails only (b1m), the margin,
+/// and by one selection (12 at 6000); its own (b1) passes (4), and so does
+/// (b3). (b3) fails at 4000 and 6000 on the `こくさいかんけい` window, and at
+/// 10000 and 12000 on the `まいくろびょう` history window (μs in the top 4).
+/// On the 445 rows before admission, lost is 4 at 8000, within their 1%
+/// (4.45).
 ///
 /// Earlier runs, for the record. The first three counted lost + pushed off
 /// page 1. The first compared against main before admission existed, close
@@ -235,7 +235,10 @@ pub struct HistorySettings {
 ///   4.45). (b3) fails at 6000 on a window and at 10000 and above on the
 ///   `さんど` history case, whose expected surface is re-decided in #393's
 ///   fix (not a veto until then). Not measured on a shipping configuration,
-///   so it gave no verdict: 8000 was held until the 2026-12-03 run above.
+///   so it gave no verdict: 8000 was held.
+/// - 2026-12-03 (#375): 1021 selections, lost 34 / 9 / 4 / 2 / 0 at 4000 to
+///   12000, on the shipping configuration after #393's fix. T = 8000, the
+///   incumbent: (b1) 4 and (b1m) 9 within 10.21, and (b3) passes.
 ///
 /// Re-run after a change that moves prices (such as the Mozc pin #273), when
 /// a change to T is proposed, and re-check (b1m) every 200 new rank>0
