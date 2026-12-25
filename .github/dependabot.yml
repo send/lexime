@@ -1,0 +1,31 @@
+# Weekly pull requests for new releases of the actions the workflows use (#344).
+# actions.lock pins each action to a commit, and CI's actions-lock job notices a
+# tag that moved, not a release we lack.
+#
+# GitHub Actions only. Cargo updates go through their own steps (quarantine,
+# cargo-vet, the build.rs baseline), which Dependabot cannot do.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    # "/" is .github/workflows. The composite actions need their own entry:
+    # setup-mise and claude.yml must use the same mise-action release.
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    # The same 7 days as scripts/check-quarantine.sh. Not applied to security
+    # updates.
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions:
+        patterns:
+          - "*"
+        # A pull request of its own: it runs in the one job that holds a secret,
+        # and a release can change what the bot may run, so read its changelog.
+        exclude-patterns:
+          - anthropics/claude-code-action
