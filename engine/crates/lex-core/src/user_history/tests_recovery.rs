@@ -2366,6 +2366,15 @@ fn t10_a_promotion_that_failed_schedules_its_own_retry() {
     let parent = f.cp.parent().unwrap().to_path_buf();
     let original = fs::metadata(&parent).unwrap().permissions();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+    // Probe: root / CAP_DAC_OVERRIDE ignores directory permissions, so the
+    // write would not be blocked. Skip rather than assert a block that will
+    // not happen.
+    if fs::write(parent.join("probe"), b"x").is_ok() {
+        fs::remove_file(parent.join("probe")).unwrap();
+        fs::set_permissions(&parent, original).unwrap();
+        eprintln!("skipping: directory permissions are not enforced here");
+        return;
+    }
 
     let report = open_report_of(&f);
     fs::set_permissions(&parent, original).unwrap();
@@ -2379,14 +2388,19 @@ fn t10_a_promotion_that_failed_schedules_its_own_retry() {
         report.compaction_recommended,
         "a promotion that did not land has to be retried, or a later replay settles the witness"
     );
+}
 
-    // And the converse: a promotion that landed owes the disk nothing.
-    let g = fx();
-    build_v2_state(&g, false);
-    write_marker(&g, DeletionBreach::Unflushed { seq: applied + 1 });
-    let report = open_report_of(&g);
+#[test]
+fn t10_a_promotion_that_landed_owes_the_disk_nothing() {
+    // The converse of the test above, which needs no permission trick: with
+    // the parent writable the promotion lands and no retry is recommended.
+    let f = fx();
+    build_v2_state(&f, false);
+    let applied = applied_seq_of(&f);
+    write_marker(&f, DeletionBreach::Unflushed { seq: applied + 1 });
+    let report = open_report_of(&f);
     assert!(report.deletion_lost);
-    assert_eq!(marker_claim(&g.cp), Some(DeletionBreach::Lost));
+    assert_eq!(marker_claim(&f.cp), Some(DeletionBreach::Lost));
     assert!(
         !report.compaction_recommended,
         "nothing is owed once the disk holds the unconditional claim"
@@ -2409,6 +2423,13 @@ fn t10_an_unreadable_marker_is_never_recorded_as_an_observation() {
     let path = deletion_marker::marker_path(&f.cp);
     let original = fs::metadata(&path).unwrap().permissions();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    // Probe: root ignores file permissions, so the read would succeed and the
+    // marker would not be unreadable. Skip rather than assert the opposite.
+    if fs::File::open(&path).is_ok() {
+        fs::set_permissions(&path, original).unwrap();
+        eprintln!("skipping: file permissions are not enforced here");
+        return;
+    }
 
     let observed = deletion_marker::read(&f.cp).expect("the file is there");
     assert_eq!(
