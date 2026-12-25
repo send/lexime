@@ -240,12 +240,12 @@ impl WalIo for FileWalIo {
         // Drop the handle first and do not retain the new one: if the file is
         // removed externally, a retained handle would make a later append
         // write to an unlinked inode.
+        self.file = None;
+        ensure_parent_dir(&self.path)?;
         // `create_regular` rather than `File::create`: a symlink here would
         // be truncated through, and a FIFO would block. The name is never
         // unlinked and re-created — a non-regular file is reported (Err), and
         // the caller surfaces it.
-        self.file = None;
-        ensure_parent_dir(&self.path)?;
         let mut f = crate::persist::create_regular(&self.path)?;
         f.write_all(&WAL_HEADER)?;
         f.sync_data()?;

@@ -232,9 +232,9 @@ what a generic reviewer misses:
   unlinks the link and still reports that the target was not removed). A WAL
   that is not a regular file is **not** re-created automatically; revisit when
   (a) a real instance turns up, or (b) a design that diverts non-regular files
-  at startup into quarantine is taken up. Startup *reads* of the checkpoint
-  and WAL are out of scope: refusing alone would break SPEC's "startup
-  succeeds in any file state";
+  at startup into quarantine is taken up (#441). Startup *reads* of the
+  checkpoint and WAL are out of scope (#441): refusing alone would break
+  SPEC's "startup succeeds in any file state";
   promotion of an `Unflushed{seq}` witness to `Lost` is **mandatory, not an
   optimization** — a seq is a position within one WAL file, not an epoch, and
   the witness test `seq > applied_seq` is an *inequality over a high water
