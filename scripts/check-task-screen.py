@@ -189,6 +189,13 @@ if not mentions or len(lists) != len(mentions):
     err("%s: every allowedTools mention must be --allowedTools \"<rules>\" with only "
         "comma-separated %s rules (%d mentions, %d such lists)"
         % (CLAUDE_YML, BOT_RULE, len(mentions), len(lists)))
+# The list is a limit only in a mode that denies what no rule covers. The
+# action's own default is auto, where a safety review may pass such a command.
+modes = re.findall(r"permission[-_ ]?mode", yml, re.I)
+if len(modes) != 1 or not re.search(r"^[ \t]*--permission-mode acceptEdits[ \t]*$", yml, re.M):
+    err("%s: claude_args must set --permission-mode acceptEdits, once, on its own line" % CLAUDE_YML)
+if re.search(r"dangerously[-_ ]?skip[-_ ]?permissions", yml, re.I):
+    err("%s: skipping permission checks lets the bot build without the screen" % CLAUDE_YML)
 allowed = [m for lst in lists for m in re.findall(r"Bash\(mise run ([a-z0-9-]+)\)", lst[0])]
 for n in allowed:
     if n not in tasks:
