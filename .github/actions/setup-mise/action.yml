@@ -25,7 +25,7 @@ runs:
     # with install off every restore would be a miss.
     # The same release claude.yml uses (read-pin-test.sh checks both), so every
     # mise install goes through one version of the action too.
-    - uses: jdx/mise-action@v5.5.0
+    - uses: jdx/mise-action@v5.6.2
       with:
         version: ${{ steps.pin.outputs.version }}
         install: false
