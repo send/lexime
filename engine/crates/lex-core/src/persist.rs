@@ -206,8 +206,7 @@ pub(crate) fn tmp_path(path: &Path) -> PathBuf {
 }
 
 /// Create-or-truncate a path, refusing anything that is not a regular file.
-/// Used wherever a family file is written by name (the atomic-write tmp, the
-/// WAL's in-place truncation, the v1 backup), not only for tmp files.
+/// Used for the atomic-write tmp and the WAL's in-place truncation.
 ///
 /// `File::create` resolves a symlink at the final component and truncates
 /// whatever it points at, and blocks indefinitely opening a FIFO that has no

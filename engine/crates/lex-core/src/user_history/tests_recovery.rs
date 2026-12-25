@@ -2272,12 +2272,7 @@ fn t10_a_fifo_at_the_marker_path_does_not_block_the_open() {
     // point of the fix.
     let f = fx();
     build_v2_state(&f, false);
-    let path = deletion_marker::marker_path(&f.cp);
-    let status = std::process::Command::new("mkfifo")
-        .arg(&path)
-        .status()
-        .expect("mkfifo");
-    assert!(status.success());
+    mkfifo(&deletion_marker::marker_path(&f.cp));
 
     // Note the failure mode: without the guard this does not fail, it HANGS —
     // which is exactly the defect (a startup that never completes). A mutation
@@ -2327,12 +2322,7 @@ fn t10_a_fifo_at_the_marker_tmp_does_not_block_the_writer() {
     // reader's test the unguarded failure is a HANG, not a red assertion, so a
     // mutation check on `create_regular` shows up as a timeout.
     let f = fx();
-    let tmp = marker_tmp(&f);
-    let status = std::process::Command::new("mkfifo")
-        .arg(&tmp)
-        .status()
-        .expect("mkfifo");
-    assert!(status.success());
+    mkfifo(&marker_tmp(&f));
 
     assert!(
         deletion_marker::merge_write(&f.cp, DeletionBreach::Lost).is_err(),
@@ -2900,9 +2890,9 @@ fn a_symlinked_wal_that_needs_tail_repair_is_not_written_through() {
 }
 
 #[test]
-fn a_symlink_at_the_v1_backup_is_not_written_through() {
+fn a_symlink_at_the_v1_backup_is_replaced_not_written_through() {
     let f = fx();
-    write_v1_state(&f);
+    let v1_bytes = write_v1_state(&f);
     let target = f.cp.parent().unwrap().join("someone-elses-file");
     fs::write(&target, b"not ours").unwrap();
     std::os::unix::fs::symlink(&target, v1_backup_path(&f.cp)).unwrap();
@@ -2910,6 +2900,11 @@ fn a_symlink_at_the_v1_backup_is_not_written_through() {
     let (_, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
     assert!(report.migrated_from_v1, "the backup is best-effort");
     assert_eq!(fs::read(&target).unwrap(), b"not ours");
+    // `write_atomic` renames over the link, so the backup still lands.
+    let bak = v1_backup_path(&f.cp);
+    assert!(fs::symlink_metadata(&bak).unwrap().is_file());
+    assert_eq!(fs::read(&bak).unwrap(), v1_bytes);
+    assert!(!persist::tmp_path(&bak).exists());
 }
 
 #[test]

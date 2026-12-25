@@ -27,7 +27,7 @@
 //! proves the frame was readable, not flushed.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
@@ -875,10 +875,13 @@ fn quarantine(path: &Path, quarantined: &mut Vec<PathBuf>) -> bool {
 
 /// Copy the v1 checkpoint bytes aside before migration overwrites the path.
 ///
-/// Written, not `fs::copy`'d: `copy` follows a symlink at the destination, and
-/// on macOS it clones the file and carries the source's mtime over, so a
-/// checkpoint untouched for 90 days produced a backup that `gc_v1_backup`
-/// (which runs right after) judged expired and deleted.
+/// Not `fs::copy`: it follows a symlink at the destination, and on macOS it
+/// clones the file and carries the source's mtime over, so a checkpoint
+/// untouched for 90 days produced a backup that `gc_v1_backup` (which runs
+/// right after) judged expired and deleted. Through `write_atomic` because the
+/// v1 original is replaced next: bytes only in the page cache, or cut short by
+/// a full disk, would leave a backup that looks valid and is not. A leftover
+/// tmp is swept by `clear` like any other family `.tmp`.
 ///
 /// Best-effort by design (LXUD v2 decision #13): the backup is a manual
 /// rescue hatch for downgrades and migration bugs, **not** a correctness
@@ -886,9 +889,8 @@ fn quarantine(path: &Path, quarantined: &mut Vec<PathBuf>) -> bool {
 /// precondition was tried and reverted — see the AGENTS.md settled note.
 fn backup_v1_checkpoint(checkpoint_path: &Path) {
     let dest = v1_backup_path(checkpoint_path);
-    let copied = fs::read(checkpoint_path)
-        .and_then(|bytes| persist::create_regular(&dest)?.write_all(&bytes));
-    if let Err(e) = copied {
+    let written = fs::read(checkpoint_path).and_then(|bytes| persist::write_atomic(&dest, &bytes));
+    if let Err(e) = written {
         warn!("v1 checkpoint backup failed ({e}); continuing migration");
     }
 }
