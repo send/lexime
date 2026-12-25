@@ -180,6 +180,9 @@ not set|
 auto|--permission-mode auto
 a second one, which wins|--permission-mode acceptEdits --permission-mode=auto
 CASES
+d=$(fixture)
+edit "$d/$yml" '--allowedTools' $'--dangerously-skip-permissions\n            --allowedTools'
+expect "bot mode: permission checks off" "skipping permission checks" "$d"
 
 if [[ $fails -gt 0 ]]; then
   echo "check-task-screen-test: $fails failed"
