@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for scripts/read-pin.sh and its three wrappers (mozc-pin.sh,
 # lint-toolchain.sh, mise-version.sh), that scripts/jactionlint-pin.txt parses
-# (the pin scripts/jactionlint.sh reads), and checks that every mise install is
+# (the pin scripts/jactionlint.sh reads) and that script cleans up after its
+# download, and checks that every mise install is
 # held to the pin (min_version's placement, claude.yml's inline version, the
 # jdx/mise-action call sites). Run by CI's read-pin job and
 # `mise run test-read-pin`.
@@ -240,6 +241,38 @@ esac
 expect_refusal "jactionlint: pin without a platform hash is refused" \
   "read-pin: no $plat = \"<sha256>\" line in $tmp/jal-nohash" \
   env JACTIONLINT_PIN="$tmp/jal-nohash" JACTIONLINT_CACHE="$tmp/jal-cache" bash scripts/jactionlint.sh
+
+# A cold-cache run that succeeds removes its download directory: the script ends
+# in exec, which skips its EXIT trap (#424). curl is a stub that serves a local
+# archive, so this needs no network, and records where it was told to write
+# (macOS's own mktemp ignores TMPDIR, so an empty TMPDIR would prove nothing).
+mkdir -p "$tmp/jal-stub"
+printf '#!/bin/sh\necho "linted $*"\n' >"$tmp/jactionlint"
+chmod +x "$tmp/jactionlint"
+tar -czf "$tmp/jal.tar.gz" -C "$tmp" jactionlint
+cat >"$tmp/jal-stub/curl" <<'STUB'
+#!/usr/bin/env bash
+while [[ $1 != --output ]]; do shift; done
+cp "$JAL_ARCHIVE" "$2"
+dirname "$2" >"$JAL_ARCHIVE.dir"
+STUB
+chmod +x "$tmp/jal-stub/curl"
+if command -v sha256sum >/dev/null 2>&1; then
+  h=$(sha256sum "$tmp/jal.tar.gz")
+else
+  h=$(shasum -a 256 "$tmp/jal.tar.gz")
+fi
+printf 'version = "0.0.0"\n%s = "%s"\n' "$plat" "${h%% *}" >"$tmp/jal-pin"
+expect_value "jactionlint: cold cache downloads, then runs the linter" "linted --no-online x.yml" \
+  env PATH="$tmp/jal-stub:$PATH" JAL_ARCHIVE="$tmp/jal.tar.gz" \
+  JACTIONLINT_PIN="$tmp/jal-pin" JACTIONLINT_CACHE="$tmp/jal-cold" bash scripts/jactionlint.sh x.yml
+dl=$(cat "$tmp/jal.tar.gz.dir" 2>/dev/null) || true
+if [[ -n $dl && ! -e $dl ]]; then
+  echo "ok   jactionlint: cold cache removes its download directory"
+else
+  fail "jactionlint: cold cache removes its download directory" "left: ${dl:-(curl stub not run)}"
+  [[ -z $dl ]] || rm -rf "$dl"
+fi
 
 if ((fails)); then
   echo "read-pin-test: $fails failed" >&2

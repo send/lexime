@@ -697,7 +697,7 @@ macOS で動作する最小限の IME を構築。
 | `dict-clean` | コンパイル済み辞書の削除（次回ビルドで再コンパイル） |
 | `conn` | 接続行列のコンパイル |
 | `test-swift` | Swift UniFFI ラウンドトリップテスト |
-| `test-read-pin` | pin 読み取り (`scripts/read-pin.sh` + ラッパー 3 本) のテスト + mise の全インストールが pin に従うかの検査 |
+| `test-read-pin` | pin 読み取り (`scripts/read-pin.sh` + ラッパー 3 本) のテスト + mise の全インストールが pin に従うかの検査 + `scripts/jactionlint.sh` の pin と後始末のテスト |
 | `test-task-screen` | `scripts/check-task-screen.py` とそのテスト。mise 自身のタスクグラフ（`mise tasks ls --json`、file task 含む）で、build しないと明記された task 以外がすべて `screen` に依存すること、`task.skip` / `task.skip_depends` で screen が飛ばされないこと、`screen` task 自体の定義が変わっていないこと（`sources` / `outputs` / `env` 等なし）、repo の mise 設定が cargo backend の tool（`cargo install` で Cargo.lock 外の crate をビルドする）を使わないこと、claude.yml の bot の `--allowedTools` が screen 済み task の完全一致 `mise run` と読み取り専用の `gh pr view/diff/checks` だけのカンマ区切りであることを検査。claude.yml の他の部分（別 step・action の他 input・env の置き場所）と repo 内の他の Claude Code 設定は読まない（行単位の読み取りは未知の書き方で fail-open するため。レビュー対象）。守るのは「screen なしで task・ルール・tool を足す」通常の編集の漏れで、screen を回避するための編集（Tera・env 上書き・`scripts/screen.sh` 自体の変更等）ではない |
 | `test-check-ghsa` | GHSA 検査 (`scripts/check-ghsa.py`) のテスト。ネットワーク・cargo・gh なしで、実 API の形の fixture (status / ヘッダ / 本体 / 例外) を urllib の opener の層に差し込み、ヘッダ組み立て・ホスト検査・リトライ・4xx 打ち切り・Link 追跡は本番コードのまま検証する。GHSA のみ検出 (reviewed / malware) / RustSec 参照・withdrawn の除外 / ignore の字句解析 (文字列・コメント内の id を拾わない) / 未使用 ignore の warning / 複数 crate の帰属 (除外分は照会しない・ペアごとに 1 回) / 429・5xx・IncompleteRead のリトライ / 404 打ち切り / 他ホストの Link 拒否 / Authorization が unredirected で付くこと / レート制限の文言 / 応答不正で fail / ページングとチャンク分割 |
 | `test-check-sources` | screen の source 検査 (`scripts/check-sources.sh`) のテスト。実 cargo ツリー (file:// の git 依存) で、Cargo.lock のキーをインデント・クォートしても git 依存が拒否され、repo 内 cargo config が `include` 経由も含め拒否されるか |
@@ -739,7 +739,7 @@ macOS で動作する最小限の IME を構築。
 | `changes` | ubuntu-latest | 常時 | パスフィルタ検出（core / session / ffi / cli / corpus / swift） |
 | `screen` | ubuntu-latest | 常時 | `scripts/check-sources-test.sh` と `scripts/check-ghsa-test.sh`（GHSA 検査のテスト。入力が他のフィルタに無いので `audit` ではなくここで無条件に走らせる）の後に `scripts/screen.sh`（crates.io 以外の source（Cargo.lock は cargo 自身に読ませる）と repo 内の cargo config（依存の取得元を変え得るため一律）を拒否 + quarantine + build.rs ベースライン検査）。cargo を呼ぶ全ジョブをこれが gate する。検査の追加はスクリプト側に（呼び出し元はスクリプト冒頭に列挙） |
 | `task-screen` | ubuntu-latest | 常時 | `scripts/check-task-screen-test.sh`（上表の `test-task-screen`。build する全 mise task が `screen` に依存し、bot がそれ以外の build を許されていないこと） |
-| `read-pin` | ubuntu-latest | 常時 | `scripts/read-pin-test.sh`（Mozc SHA が #332 以前の読み取りと同一バイトであること、mise の全インストールが `mise.toml` の `min_version` に従うこと、claude.yml の sha256 が pin の linux-x64 バイナリのものであることも検査） |
+| `read-pin` | ubuntu-latest | 常時 | `scripts/read-pin-test.sh`（Mozc SHA が #332 以前の読み取りと同一バイトであること、mise の全インストールが `mise.toml` の `min_version` に従うこと、jactionlint の pin が読めてダウンロード先が残らないこと、claude.yml の sha256 が pin の linux-x64 バイナリのものであることも検査） |
 | `lint` | ubuntu-latest | Rust 変更時 | `mise run lint`（上表の `lint` task） |
 | `msrv` | ubuntu-latest | Rust 変更時 | `cargo check --workspace --locked`（宣言 MSRV。デフォルト features / targets） |
 | `test-core` | ubuntu-latest | core 変更時 | `cargo test -p lex-core --features trace` |
