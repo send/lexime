@@ -104,7 +104,7 @@ jobs:
       # To bump, follow mise.toml's procedure; take sha256 of mise/bin/mise
       # from the release's linux-x64 tarball, checked against its
       # SHASUMS256.txt.
-      - uses: jdx/mise-action@v5.5.0
+      - uses: jdx/mise-action@v5.6.2
         with:
           version: 2026.9.11
           sha256: 6e39ee1ffa926a1f64814efbf1d26c3f617255e2a6ba6152e3c8a5135fa5a35f # mise/bin/mise, linux-x64
