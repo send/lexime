@@ -143,8 +143,9 @@ jobs:
       # it. This job only runs metadata (no build), so the cache buys little.
 
       # The source check's own tests first: it parses Cargo.lock and cargo
-      # configs, and a parser that misses a spelling fails open (#345).
-      - name: Test the source check
+      # configs, and a parser that misses a spelling fails open (#345). The same
+      # script tests check-quarantine.sh's refusal of stale allowlist entries.
+      - name: Test the source and allowlist checks
         run: bash scripts/check-sources-test.sh
 
       # The GHSA check's tests (no cargo, no network: JSON fixtures). Here and
