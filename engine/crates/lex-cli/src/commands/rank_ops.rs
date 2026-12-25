@@ -394,6 +394,18 @@ pub struct BaselineLine {
     /// current run over another set is refused, not counted as lost lines.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_ranks: bool,
+    /// The run's history learns this selection ([`is_learned`]). Not part of
+    /// the file: [`diff_baseline`] takes it from the current run.
+    #[serde(skip)]
+    pub learned: bool,
+}
+
+/// Whether the context's history learns `surface` for `reading`: the boost a
+/// path's `whole_path_boost` is made of is positive, so this is a selection
+/// cost-gap admission exempts. Without history nothing is learned.
+fn is_learned(ctx: &ConversionContext<'_>, reading: &str, surface: &str) -> bool {
+    ctx.history
+        .is_some_and(|h| h.history.unigram_boost(reading, surface, h.now) > 0)
 }
 
 /// Upper bounds (inclusive) of the cost-gap bins; the last bin is open.
@@ -412,6 +424,9 @@ fn gap_bin(gap: i64) -> usize {
 pub struct ReplayReport {
     /// rank>0 selections replayed (every selection under `--all-ranks`).
     pub selections: usize,
+    /// Of those, the ones the `--history` learns ([`is_learned`]): what
+    /// cost-gap admission exempts. 0 without `--history`.
+    pub learned: usize,
     /// The run was `--all-ranks` (written only then, so the default report
     /// is unchanged).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -556,8 +571,30 @@ pub struct OwnerCounts {
 /// Movement against a baseline, joined on `(i, t)`.
 #[derive(Debug, Default, Serialize, PartialEq)]
 pub struct BaselineDiff {
-    /// Present before, absent now.
+    /// Present before, absent now (`lost_learned + lost_unlearned`).
     pub lost: usize,
+    /// Lost selections the current run's history learns
+    /// ([`BaselineLine::learned`]). Not a check of admission by itself: see
+    /// `demoted_learned`.
+    pub lost_learned: usize,
+    /// Lost selections it does not learn: never committed whole, or no
+    /// longer in the history (evicted at capacity, deleted) — judged by
+    /// price like any unlearned surface.
+    pub lost_unlearned: usize,
+    /// Learned selections that moved down, on or off the page (the learned
+    /// part of the three `demoted_*` counts). `lost_learned +
+    /// demoted_learned`, against the same binary at `max_cost_gap =
+    /// i64::MAX` with a copy of the same history at the same `--now`,
+    /// screens admission's learned exemption (#420): a learned surface
+    /// admission drops comes back further down (the learned injection), so
+    /// it shows here, not as a loss. A screen, not a proof, either way. A
+    /// dropped surface can come back at the same rank or higher when paths
+    /// above it were dropped too; and later stages that depend on what
+    /// admission kept can move a learned surface it did keep. A nonzero count
+    /// is a broken exemption when `explain` lists the surface in
+    /// `dropped_by_cost_gap`. The exemption itself is pinned by lex-core's
+    /// admission tests.
+    pub demoted_learned: usize,
     /// On the first page before, present but off it now.
     pub demoted_off_page: usize,
     /// Moved down but still on the first page.
@@ -642,6 +679,7 @@ struct Landing {
 
 /// The report's counts, accumulated one selection at a time.
 struct Tally {
+    learned: usize,
     rank_hist: Vec<usize>,
     gap_hist: Vec<usize>,
     admission_gap_hist: Vec<usize>,
@@ -654,6 +692,7 @@ struct Tally {
 impl Tally {
     fn new() -> Self {
         Self {
+            learned: 0,
             rank_hist: vec![0; PAGE_SIZE],
             gap_hist: vec![0; GAP_BIN_UPPER.len() + 1],
             admission_gap_hist: vec![0; GAP_BIN_UPPER.len() + 1],
@@ -709,6 +748,7 @@ impl Tally {
         let in_list: usize = self.rank_hist.iter().sum();
         ReplayReport {
             selections,
+            learned: self.learned,
             all_ranks,
             in_page: self.rank_hist.iter().take(PAGE_SIZE).sum(),
             in_list,
@@ -757,14 +797,17 @@ pub fn replay(
             ReadingView::new(reading, production_candidates_priced(ctx, reading))
         });
         let Landing { rank, gap, .. } = tally.add(view, &sel.surface);
+        let learned = is_learned(ctx, reading, &sel.surface);
+        tally.learned += usize::from(learned);
         if verbose {
             eprintln!(
-                "{i}\t{}\t{}\trank={}\tgap={}\towner={}",
+                "{i}\t{}\t{}\trank={}\tgap={}\towner={}\tlearned={}",
                 sel.reading,
                 sel.surface,
                 rank.map_or("-".into(), |r| r.to_string()),
                 gap.map_or("-".into(), |g| g.to_string()),
                 rank.map_or("-", |r| view.owners[r].name()),
+                u8::from(learned),
             );
         }
         lines.push(BaselineLine {
@@ -772,6 +815,7 @@ pub fn replay(
             t: sel.t,
             rank,
             all_ranks,
+            learned,
         });
     }
 
@@ -833,16 +877,27 @@ pub fn diff_baseline(
         };
         matched += 1;
         match (was, a.rank) {
-            (Some(_), None) => d.lost += 1,
+            (Some(_), None) => {
+                d.lost += 1;
+                d.lost_learned += usize::from(a.learned);
+            }
             (None, Some(_)) => d.improved += 1,
             (None, None) => d.unchanged += 1,
             (Some(b), Some(r)) if r == b => d.unchanged += 1,
             (Some(b), Some(r)) if r < b => d.improved += 1,
-            (Some(b), Some(_)) if b >= PAGE_SIZE => d.demoted_below_page += 1,
-            (Some(_), Some(r)) if r >= PAGE_SIZE => d.demoted_off_page += 1,
-            (Some(_), Some(_)) => d.demoted_in_page += 1,
+            (Some(b), Some(r)) => {
+                d.demoted_learned += usize::from(a.learned);
+                if b >= PAGE_SIZE {
+                    d.demoted_below_page += 1;
+                } else if r >= PAGE_SIZE {
+                    d.demoted_off_page += 1;
+                } else {
+                    d.demoted_in_page += 1;
+                }
+            }
         }
     }
+    d.lost_unlearned = d.lost - d.lost_learned;
     d.only_baseline = before_map.len() - matched;
     Ok(d)
 }
@@ -957,6 +1012,7 @@ absent = ["x"]"#
             t,
             rank,
             all_ranks: false,
+            learned: false,
         }
     }
 
@@ -986,6 +1042,9 @@ absent = ["x"]"#
             diff_baseline(&before, &after, 0, false).unwrap(),
             BaselineDiff {
                 lost: 1,
+                lost_learned: 0,
+                lost_unlearned: 1,
+                demoted_learned: 0,
                 demoted_off_page: 1,
                 demoted_in_page: 1,
                 demoted_below_page: 1,
@@ -1011,6 +1070,101 @@ absent = ["x"]"#
         assert_eq!(json, r#"{"i":0,"t":10,"rank":1}"#);
         let back: BaselineLine = serde_json::from_str(&json).unwrap();
         assert!(!back.all_ranks);
+    }
+
+    /// The exemption check of a `--history` arm (#420): learned selections
+    /// that moved down count in `demoted_learned`, wherever they land.
+    #[test]
+    fn learned_demotions_are_counted_on_and_off_the_page() {
+        let before = [
+            line(0, 10, Some(0)),  // down in page
+            line(1, 11, Some(2)),  // off page
+            line(2, 12, Some(12)), // further below page 1
+            line(3, 13, Some(5)),  // up
+            line(4, 14, Some(3)),  // same
+            line(5, 15, None),     // appears
+        ];
+        let mut after = [
+            line(0, 10, Some(4)),
+            line(1, 11, Some(PAGE_SIZE)),
+            line(2, 12, Some(15)),
+            line(3, 13, Some(2)),
+            line(4, 14, Some(3)),
+            line(5, 15, Some(7)),
+        ];
+        let d = diff_baseline(&before, &after, 0, false).unwrap();
+        assert_eq!(d.demoted_learned, 0);
+        after.iter_mut().for_each(|a| a.learned = true);
+        let d = diff_baseline(&before, &after, 0, false).unwrap();
+        assert_eq!((d.lost_learned, d.demoted_learned), (0, 3));
+    }
+
+    /// A learned selection that drops off the list counts in `lost_learned`,
+    /// an unlearned one in `lost_unlearned`, and both in `lost`. The flag is
+    /// the current run's.
+    #[test]
+    fn lost_is_split_by_whether_the_current_history_learns_it() {
+        let before = [
+            line(0, 10, Some(1)),
+            line(1, 11, Some(2)),
+            line(2, 12, Some(3)),
+        ];
+        let mut learned_lost = line(0, 10, None);
+        learned_lost.learned = true;
+        let mut learned_kept = line(2, 12, Some(3));
+        learned_kept.learned = true;
+        let after = [learned_lost, line(1, 11, None), learned_kept];
+        let d = diff_baseline(&before, &after, 0, false).unwrap();
+        assert_eq!((d.lost, d.lost_learned, d.lost_unlearned), (2, 1, 1));
+        // Not written to the baseline file.
+        let json = serde_json::to_string(&after[0]).unwrap();
+        assert_eq!(json, r#"{"i":0,"t":10,"rank":null}"#);
+    }
+
+    /// `replay` marks a selection learned exactly when the context's history
+    /// holds its (reading, surface).
+    #[test]
+    fn replay_marks_the_selections_the_history_learns() {
+        use lex_core::dict::connection::ConnectionMatrix;
+        use lex_core::dict::{DictEntry, TrieDictionary};
+        use lex_core::user_history::UserHistory;
+
+        const NOW: u64 = 4_000_000_000;
+        let e = |surface: &str, cost: i16| DictEntry {
+            surface: surface.into(),
+            cost,
+            left_id: 0,
+            right_id: 0,
+            symbol: false,
+        };
+        let dict = TrieDictionary::from_entries(vec![(
+            "きょう".to_string(),
+            vec![e("今日", 3000), e("京", 5000)],
+        )]);
+        let conn = ConnectionMatrix::from_text("1\n0\n").unwrap();
+        let mut h = UserHistory::new();
+        h.record_at(&[("きょう".into(), "京".into())], NOW);
+
+        let dir = crate::dict_source::test_support::scratch("replay_learned");
+        let log = dir.join("commit-log.jsonl");
+        fs::write(
+            &log,
+            "{\"t\":1,\"reading\":\"きょう\",\"surface\":\"京\",\"rank\":1}\n\
+             {\"t\":2,\"reading\":\"きょう\",\"surface\":\"今日\",\"rank\":1}\n",
+        )
+        .unwrap();
+
+        let run = |hist: Option<&UserHistory>| {
+            let ctx = ConversionContext::new(&dict, Some(&conn)).with_history(hist, NOW);
+            let (report, lines) = replay(&ctx, &log, 0, false, false).unwrap();
+            (
+                report.learned,
+                lines.iter().map(|l| l.learned).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(run(Some(&h)), (1, vec![true, false]));
+        assert_eq!(run(None), (0, vec![false, false]));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

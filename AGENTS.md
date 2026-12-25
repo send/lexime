@@ -371,11 +371,22 @@ what a generic reviewer misses:
   durable checkpoint at startup **is implemented**, not rejected, and so is the
   single owed-predicate that decides whether the status row stays. Findings
   about either are in scope — this list must never suppress review of the
-  mechanism it describes.) Separately, #313 records a
-  pre-existing privacy race: `apply_records` appends to the commit log outside
-  the wal mutex, so a commit in flight can re-create `commit-log.jsonl` after
-  `clear` unlinked it. Findings re-raising any of these should point at the
+  mechanism it describes.) Findings re-raising any of these should point at the
   issues rather than proposing a fix here.
+- **The commit log's clear generation is a ticket checked at append (settled)**:
+  mechanism, read positions and lock order are in the module doc of
+  `lex-core/src/user_history/commit_log.rs`. Not re-opened:
+  (a) appending inside the wal critical section — frame-less batches would still
+  need the wal lock, so identity auto-commits would queue behind all of clear
+  (including its checkpoint fsync) and compaction, and the section would gain a
+  file write; (b) a separate atomic for the generation — two copies, a window
+  between them; (c) one read position for every batch — a learned commit would
+  lose its log line while its learning survives; (d) a "clearing" flag — the
+  set / test window; (e) "a counter is redundant once there is a lock" — true
+  between `clear` and compaction, which share the gate, but an append cannot
+  share a lock with `clear` without (a). A commit whose records were built just
+  before a `clear` that completes before its generation read is a post-clear
+  commit (learning and log line both stay): the accepted linearization.
 - **The WAL's freeze flag is private to lex-core (settled)**: `HistoryWal`
   keeps `frozen` as a plain `bool`, read outside the WAL only by
   `OpenReport::appends_frozen` at open. An earlier revision of #317 shared it

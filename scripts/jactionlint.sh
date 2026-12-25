@@ -57,6 +57,10 @@ if [[ ! -x $bin ]]; then
   # Atomic: a concurrent run never sees a half-written binary.
   mv "$tmp/x/jactionlint" "$bin.$$"
   mv "$bin.$$" "$bin"
+  # Here, not left to the trap: the exec below replaces the shell without
+  # running it.
+  rm -rf "$tmp"
+  trap - EXIT
 fi
 
 # --no-online: no network lookups in the lint itself, whatever JACTIONLINT_ONLINE says.
