@@ -77,7 +77,28 @@ impl LexEngine {
     fn clear_history(&self) -> Result<(), LexError> {
         match &self.history {
             Some(h) => h.clear_impl(),
-            None => Ok(()),
+            // Not `Ok`: nothing was cleared, and the caller would report a wipe
+            // that did not happen.
+            None => Err(LexError::Io {
+                msg: "learning history is not open; nothing was cleared".to_string(),
+            }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dict::CompositeDictionary;
+
+    #[test]
+    fn clear_history_without_an_open_history_is_an_error() {
+        // Nothing was cleared, so reporting Ok would tell the user a wipe
+        // happened that did not.
+        let dict = Arc::new(LexDictionary {
+            inner: Arc::new(CompositeDictionary::new(Vec::new())),
+        });
+        let engine = LexEngine::new(dict, None, None, None);
+        assert!(matches!(engine.clear_history(), Err(LexError::Io { .. })));
     }
 }

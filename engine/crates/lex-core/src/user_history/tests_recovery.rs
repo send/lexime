@@ -19,7 +19,8 @@ use tempfile::TempDir;
 
 use super::deletion_marker::{self, DeletionBreach};
 use super::recovery::{
-    open_recovering, remove_recovery_artifacts, v1_backup_path, CheckpointState, WalState,
+    is_sweepable, open_recovering, remove_paths, remove_recovery_artifacts, v1_backup_path,
+    CheckpointState, WalState,
 };
 use super::wal::{
     HistoryWal, LegacyWalEntry, WalRecord, FRAME_HEADER_LEN, WAL_HEADER, WAL_HEADER_LEN,
@@ -1539,6 +1540,221 @@ fn remove_recovery_artifacts_wipes_backup_and_quarantine() {
     assert!(!f.cp.with_file_name("user_history.tmp").exists());
 }
 
+/// A directory with a file in it: `unlink` refuses it (EISDIR / EPERM), so it
+/// stands in for a member that cannot be removed.
+fn stubborn(path: &Path) {
+    fs::create_dir(path).unwrap();
+    fs::write(path.join("inside"), b"x").unwrap();
+}
+
+#[test]
+fn remove_paths_tries_every_path_after_a_failure() {
+    let f = fx();
+    let dir = f.cp.parent().unwrap();
+    let bad = dir.join("a.bad");
+    stubborn(&bad);
+    let later: Vec<PathBuf> = (0..3).map(|i| dir.join(format!("later-{i}"))).collect();
+    for p in &later {
+        fs::write(p, b"x").unwrap();
+    }
+    let mut paths = vec![bad];
+    paths.extend(later.iter().cloned());
+
+    let left = remove_paths(&paths);
+    assert!(left.first_err.is_some());
+    assert_eq!(left.names, vec!["a.bad".to_string()]);
+    for p in &later {
+        assert!(
+            !p.exists(),
+            "{} must be removed despite the failure",
+            p.display()
+        );
+    }
+}
+
+#[test]
+fn a_failing_fixed_name_does_not_stop_the_listed_stage() {
+    let f = fx();
+    stubborn(&v1_backup_path(&f.cp));
+    let corrupt = f.cp.with_file_name("user_history.lxud.corrupt-1");
+    fs::write(&corrupt, b"x").unwrap();
+
+    let err = remove_recovery_artifacts(&f.cp).unwrap_err();
+    assert!(!corrupt.exists(), "the listed stage must still run");
+    let msg = err.to_string();
+    assert!(msg.contains("user_history.lxud.v1.bak"), "{msg}");
+    assert!(msg.contains("1 recovery artifact(s)"), "{msg}");
+}
+
+#[test]
+fn the_legacy_wal_tmp_is_swept() {
+    let f = fx();
+    let wal_tmp = crate::persist::tmp_path(&f.wal);
+    fs::write(&wal_tmp, b"x").unwrap();
+    remove_recovery_artifacts(&f.cp).unwrap();
+    assert!(!wal_tmp.exists());
+}
+
+#[test]
+fn the_marker_and_its_tmp_survive_the_sweep() {
+    // The tmp is a landed claim half of the marker's record; the projection
+    // retires it, not the sweep. Both names come from production definitions
+    // (a separate spelling would pass vacuously once the convention moved).
+    let f = fx();
+    let marker = deletion_marker::marker_path(&f.cp);
+    let tmp = marker_tmp(&f);
+    fs::write(&marker, b"m").unwrap();
+    fs::write(&tmp, b"t").unwrap();
+    remove_recovery_artifacts(&f.cp).unwrap();
+    assert!(marker.exists());
+    assert!(tmp.exists());
+}
+
+#[test]
+fn a_listing_failure_is_an_error_and_fixed_names_are_still_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    let tmp = crate::persist::tmp_path(&f.cp);
+    let v1 = f.cp.with_extension("tmp");
+    let wal_tmp = crate::persist::tmp_path(&f.wal);
+    fs::write(&tmp, b"x").unwrap();
+    fs::write(&v1, b"x").unwrap();
+    fs::write(&wal_tmp, b"x").unwrap();
+    let parent = f.cp.parent().unwrap().to_path_buf();
+    let original = fs::metadata(&parent).unwrap().permissions();
+    // write + exec, no read: unlinking by name works, listing does not.
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o300)).unwrap();
+    if fs::read_dir(&parent).is_ok() {
+        fs::set_permissions(&parent, original).unwrap();
+        eprintln!("skipping: directory permissions are not enforced here");
+        return;
+    }
+    let result = remove_recovery_artifacts(&f.cp);
+    fs::set_permissions(&parent, original).unwrap();
+
+    let msg = result.unwrap_err().to_string();
+    assert!(
+        msg.contains(&parent.display().to_string()),
+        "the error names the directory: {msg}"
+    );
+    assert!(
+        !tmp.exists() && !v1.exists() && !wal_tmp.exists(),
+        "fixed names do not need the listing"
+    );
+}
+
+#[test]
+fn files_that_are_not_ours_are_left_alone() {
+    let f = fx();
+    // Same leading characters but a different file, and a copy made by hand.
+    let others = [
+        "user_history.lxudX.corrupt-1",
+        "user_history.lxudX.tmp",
+        "user_history.lxud.bak",
+    ];
+    for name in others {
+        fs::write(f.cp.with_file_name(name), b"x").unwrap();
+    }
+    remove_recovery_artifacts(&f.cp).unwrap();
+    for name in others {
+        assert!(f.cp.with_file_name(name).exists(), "{name} is not ours");
+    }
+}
+
+#[test]
+fn quarantine_listing_does_not_reach_a_longer_neighbour_name() {
+    // Rotation lists through the same helper; `user_history.lxudX` is a
+    // different file whose quarantine copies must not be rotated away here.
+    let f = fx();
+    let mine = f.cp.with_file_name("user_history.lxud.corrupt-1");
+    let other = f.cp.with_file_name("user_history.lxudX.corrupt-1");
+    fs::write(&mine, b"x").unwrap();
+    fs::write(&other, b"x").unwrap();
+    assert_eq!(crate::persist::quarantined_files(&f.cp), vec![mine]);
+}
+
+#[test]
+fn is_sweepable_judges_names_as_bytes() {
+    let marker_tmp = b"user_history.lxud.deletion-pending.tmp";
+    let cases: &[(&[u8], bool)] = &[
+        (b"user_history.lxud.corrupt-100", true),
+        (b"user_history.lxud.wal.corrupt-101-2", true),
+        (b"user_history.lxud.tmp", true),
+        (b"user_history.lxud.wal.tmp", true),
+        // Not UTF-8: still judged, not skipped.
+        (b"user_history.lxud.corrupt-\xff", true),
+        (b"user_history.lxud.\xff.tmp", true),
+        (b"user_history.lxud.\xff", false),
+        (marker_tmp, false),
+        (b"user_history.lxud.deletion-pending", false),
+        (b"user_history.lxud", false),
+        (b"user_history.lxud.wal", false),
+        (b"user_history.lxud.bak", false),
+        (b"user_history.lxud.v1.bak", false),
+    ];
+    for (name, want) in cases {
+        assert_eq!(
+            is_sweepable(marker_tmp, name),
+            *want,
+            "{}",
+            String::from_utf8_lossy(name)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_is_swept() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let f = fx();
+    let odd =
+        f.cp.with_file_name(OsStr::from_bytes(b"user_history.lxud.corrupt-\xff"));
+    fs::write(&odd, b"x").unwrap();
+    remove_recovery_artifacts(&f.cp).unwrap();
+    assert!(!odd.exists());
+}
+
+#[test]
+fn a_symlink_member_is_unlinked_but_reported_as_left() {
+    let f = fx();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("elsewhere");
+    fs::write(&target, b"user text").unwrap();
+    let link = f.cp.with_file_name("user_history.lxud.corrupt-1");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let msg = remove_recovery_artifacts(&f.cp).unwrap_err().to_string();
+    assert!(fs::symlink_metadata(&link).is_err(), "the link itself goes");
+    assert_eq!(fs::read(&target).unwrap(), b"user text", "target untouched");
+    assert!(msg.contains("user_history.lxud.corrupt-1"), "{msg}");
+    assert!(msg.contains("link target kept"), "{msg}");
+}
+
+#[test]
+fn the_error_names_what_is_left_and_how_many() {
+    let f = fx();
+    stubborn(&f.cp.with_file_name("user_history.lxud.corrupt-1"));
+    stubborn(&f.cp.with_file_name("user_history.lxud.corrupt-2"));
+    let msg = remove_recovery_artifacts(&f.cp).unwrap_err().to_string();
+    assert!(msg.contains("2 recovery artifact(s) remain"), "{msg}");
+    assert!(
+        msg.contains("(first error: "),
+        "the cause is reported too: {msg}"
+    );
+    assert!(msg.contains("user_history.lxud.corrupt-1"), "{msg}");
+    assert!(msg.contains("user_history.lxud.corrupt-2"), "{msg}");
+}
+
+#[test]
+fn an_empty_family_sweeps_clean_and_the_dir_sync_is_not_observable() {
+    // The directory fsync's outcome is log-only, and an fsync that did or did
+    // not reach the disk is not visible from a test: a mutation removing the
+    // call is undetectable by design. Carried by review.
+    let f = fx();
+    remove_recovery_artifacts(&f.cp).unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // T10: the unpersisted-deletion marker (#312). The runtime ledger is
 // process-local, so before this the `Io` half went unreported on exactly the
@@ -2152,6 +2368,15 @@ fn t10_a_promotion_that_failed_schedules_its_own_retry() {
     let parent = f.cp.parent().unwrap().to_path_buf();
     let original = fs::metadata(&parent).unwrap().permissions();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+    // Probe: root / CAP_DAC_OVERRIDE ignores directory permissions, so the
+    // write would not be blocked. Skip rather than assert a block that will
+    // not happen.
+    if fs::write(parent.join("probe"), b"x").is_ok() {
+        fs::remove_file(parent.join("probe")).unwrap();
+        fs::set_permissions(&parent, original).unwrap();
+        eprintln!("skipping: directory permissions are not enforced here");
+        return;
+    }
 
     let report = open_report_of(&f);
     fs::set_permissions(&parent, original).unwrap();
@@ -2165,14 +2390,19 @@ fn t10_a_promotion_that_failed_schedules_its_own_retry() {
         report.compaction_recommended,
         "a promotion that did not land has to be retried, or a later replay settles the witness"
     );
+}
 
-    // And the converse: a promotion that landed owes the disk nothing.
-    let g = fx();
-    build_v2_state(&g, false);
-    write_marker(&g, DeletionBreach::Unflushed { seq: applied + 1 });
-    let report = open_report_of(&g);
+#[test]
+fn t10_a_promotion_that_landed_owes_the_disk_nothing() {
+    // The converse of the test above, which needs no permission trick: with
+    // the parent writable the promotion lands and no retry is recommended.
+    let f = fx();
+    build_v2_state(&f, false);
+    let applied = applied_seq_of(&f);
+    write_marker(&f, DeletionBreach::Unflushed { seq: applied + 1 });
+    let report = open_report_of(&f);
     assert!(report.deletion_lost);
-    assert_eq!(marker_claim(&g.cp), Some(DeletionBreach::Lost));
+    assert_eq!(marker_claim(&f.cp), Some(DeletionBreach::Lost));
     assert!(
         !report.compaction_recommended,
         "nothing is owed once the disk holds the unconditional claim"
@@ -2195,6 +2425,13 @@ fn t10_an_unreadable_marker_is_never_recorded_as_an_observation() {
     let path = deletion_marker::marker_path(&f.cp);
     let original = fs::metadata(&path).unwrap().permissions();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    // Probe: root ignores file permissions, so the read would succeed and the
+    // marker would not be unreadable. Skip rather than assert the opposite.
+    if fs::File::open(&path).is_ok() {
+        fs::set_permissions(&path, original).unwrap();
+        eprintln!("skipping: file permissions are not enforced here");
+        return;
+    }
 
     let observed = deletion_marker::read(&f.cp).expect("the file is there");
     assert_eq!(

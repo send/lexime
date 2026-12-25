@@ -160,9 +160,12 @@ impl DeletionBreach {
 /// Path of the marker for a history family (`<checkpoint>.deletion-pending`).
 ///
 /// Suffixed, not `with_extension`: the family shares the checkpoint's full
-/// file name so quarantine rotation and the clear sweep keep matching it.
-/// It does **not** contain `.corrupt-`, so [`persist::quarantined_files`]
-/// never picks it up (pinned by a test that calls the real predicate).
+/// file name so quarantine rotation and the clear sweep see it as a member.
+/// The marker itself neither contains `.corrupt-` nor ends in `.tmp`, so
+/// neither [`persist::quarantined_files`] nor the sweep's `is_sweepable`
+/// picks it up (pinned by tests that call the real predicates). Its tmp does
+/// end in `.tmp`, so the sweep excludes that name explicitly: the marker is
+/// retired through the projection, not by the sweep.
 ///
 /// `pub` for fault injection: a test in a dependent crate needs to name the
 /// path to plant an obstacle at it. Nothing in production derives it outside
