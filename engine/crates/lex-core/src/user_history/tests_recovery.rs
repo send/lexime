@@ -2904,7 +2904,7 @@ fn a_symlink_at_the_v1_backup_is_replaced_not_written_through() {
     let bak = v1_backup_path(&f.cp);
     assert!(fs::symlink_metadata(&bak).unwrap().is_file());
     assert_eq!(fs::read(&bak).unwrap(), v1_bytes);
-    assert!(!persist::tmp_path(&bak).exists());
+    assert!(!crate::persist::tmp_path(&bak).exists());
 }
 
 #[test]
