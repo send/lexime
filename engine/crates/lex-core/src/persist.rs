@@ -278,17 +278,26 @@ fn regular_only(opts: &mut fs::OpenOptions, path: &Path) -> io::Result<File> {
     Ok(f)
 }
 
+/// The directory holding `path`. A bare relative name ("history.lxud") has
+/// parent "", which means the current directory but cannot be opened or listed
+/// under that spelling. `None` only for a path with no parent at all.
+pub(crate) fn parent_dir(path: &Path) -> Option<&Path> {
+    path.parent().map(|p| {
+        if p.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            p
+        }
+    })
+}
+
 /// Best-effort fsync of the parent directory so the rename itself is durable.
 /// APFS likely journals renames already; this is POSIX practice on a background
 /// path, so it costs nothing and failures are non-fatal. Returns whether the
 /// sync succeeded (callers only log on failure).
 pub(crate) fn sync_parent_dir(path: &Path) -> bool {
-    let parent = match path.parent() {
-        // A bare relative path ("history.lxud") has parent "" — that means the
-        // current directory, and File::open("") would fail.
-        Some(p) if p.as_os_str().is_empty() => Path::new("."),
-        Some(p) => p,
-        None => return false,
+    let Some(parent) = parent_dir(path) else {
+        return false;
     };
     match File::open(parent) {
         Ok(dir) => dir.sync_all().is_ok(),
@@ -372,15 +381,7 @@ pub(crate) fn family_names(
 ) -> (Vec<PathBuf>, Option<io::Error>) {
     use std::os::unix::ffi::OsStrExt;
 
-    let parent = match path.parent() {
-        // Bare relative name ("history.lxud"): parent is "" = the current
-        // directory; read_dir("") would fail and hide quarantine files from
-        // rotation and the clear() privacy wipe.
-        Some(p) if p.as_os_str().is_empty() => Path::new("."),
-        Some(p) => p,
-        None => return (Vec::new(), None),
-    };
-    let Some(file_name) = path.file_name() else {
+    let (Some(parent), Some(file_name)) = (parent_dir(path), path.file_name()) else {
         return (Vec::new(), None);
     };
     let mut prefix = file_name.as_bytes().to_vec();
@@ -424,10 +425,8 @@ pub(crate) fn contains_corrupt_marker(name: &[u8]) -> bool {
 
 /// What [`remove_name`] found at the path.
 pub(crate) enum Removed {
-    /// Nothing was there.
-    Absent,
-    /// A non-link entry was unlinked.
-    File,
+    /// The name is gone and it was not a link (or nothing was there).
+    Gone,
     /// A symlink was unlinked. Its target is untouched, so whatever the target
     /// holds is still on disk.
     Link,
@@ -442,13 +441,13 @@ pub(crate) enum Removed {
 pub(crate) fn remove_name(path: &Path) -> io::Result<Removed> {
     let is_link = match fs::symlink_metadata(path) {
         Ok(m) => m.file_type().is_symlink(),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Removed::Absent),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Removed::Gone),
         Err(e) => return Err(e),
     };
     match fs::remove_file(path) {
         Ok(()) if is_link => Ok(Removed::Link),
-        Ok(()) => Ok(Removed::File),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Removed::Absent),
+        Ok(()) => Ok(Removed::Gone),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Removed::Gone),
         Err(e) => Err(e),
     }
 }

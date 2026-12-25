@@ -773,7 +773,7 @@ pub(super) fn remove_paths(paths: &[PathBuf]) -> Leftover {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         match persist::remove_name(path) {
-            Ok(persist::Removed::Absent | persist::Removed::File) => {}
+            Ok(persist::Removed::Gone) => {}
             Ok(persist::Removed::Link) => left.names.push(format!("{name} (link target kept)")),
             Err(e) => {
                 left.first_err.get_or_insert(e);
@@ -844,10 +844,7 @@ pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
         if !msg.is_empty() {
             msg.push_str("; ");
         }
-        let dir = match checkpoint_path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p,
-            _ => Path::new("."),
-        };
+        let dir = persist::parent_dir(checkpoint_path).unwrap_or(checkpoint_path);
         msg.push_str(&format!(
             "listing {} failed ({e}); other artifacts may remain",
             dir.display()

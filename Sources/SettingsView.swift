@@ -165,10 +165,11 @@ struct DeveloperSettingsView: View {
         var problems: [String] = []
 
         // 1. Clear learning history via engine (empty-checkpoint protocol).
-        //    clear_impl scrubs the checkpoint, WAL, and commit-log and returns
-        //    an error only if some physical scrub could not complete. Surface
-        //    it instead of restarting as if the wipe were done — an incomplete
-        //    privacy wipe must never be silent.
+        //    An error means input may still be on disk: the history was not
+        //    open, the clear failed before anything was erased, or some
+        //    physical scrub could not complete. Surface it instead of
+        //    restarting as if the wipe were done — an incomplete privacy wipe
+        //    must never be silent.
         do {
             try engineControl.clearHistory()
             NSLog("Lexime: History cleared")
