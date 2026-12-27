@@ -55,7 +55,11 @@
 #            the c_ref values quoted in the row comments of units.tsv.
 #        (l) USER_COST in lex-core/src/user_dict/mod.rs, the cheapest
 #            名詞,一般 entry. `dictool compile` fails when it is off; set the
-#            new minimum and measure the ranking of user words again (#407).
+#            new minimum and measure the ranking of user words again, before
+#            and after: how often a registered word comes first, how often it
+#            intrudes into unrelated readings, and predictions. No tool in
+#            the repo does it; the body of the PR that closes #407 has the
+#            sample, the definitions and the numbers to compare with.
 #      T9 only checks that the TSV and the tables agree, so skipping this
 #      step does not fail CI (except (l) and the part of (k) named above).
 #

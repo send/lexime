@@ -3,6 +3,8 @@ use std::sync::Arc;
 
 use super::*;
 use crate::converter::testutil::{entry_with_id, zero_conn_with_fw};
+use crate::converter::{convert, joined_surface};
+use crate::dict::connection::ConnectionMatrix;
 use crate::dict::{CompositeDictionary, DictError, Dictionary, TrieDictionary};
 
 const POS: NonZeroU16 = NonZeroU16::new(7).unwrap();
@@ -338,6 +340,30 @@ fn user_words_take_the_system_pos_id_and_stay_shared() {
 
     words.unregister("しゅうじ", "週次");
     assert!(dict.lookup("しゅうじ").is_empty());
+}
+
+/// The ranking the cost and the POS id are for: a user word beats a homophone
+/// of its POS that costs more, and loses it under an id with a costly
+/// connection (the drift of #407).
+#[test]
+fn user_word_beats_a_homophone_under_its_own_pos_id() {
+    const COSTLY: u16 = POS.get() + 1;
+    let n = usize::from(COSTLY) + 1;
+    // Row 0 is BOS: only the transition into COSTLY has a cost.
+    let mut costs = vec!["0"; n * n];
+    costs[usize::from(COSTLY)] = "3777";
+    let conn = ConnectionMatrix::from_text(&format!("{n} {n}\n{}", costs.join("\n"))).unwrap();
+    let top = |pos_id: u16| {
+        let homophone = entry_with_id("習字", USER_COST + 1, POS.get());
+        let system = TrieDictionary::from_entries([("しゅうじ".to_string(), vec![homophone])])
+            .with_user_pos_id(NonZeroU16::new(pos_id).unwrap());
+        let words = Arc::new(UserDictionary::new());
+        words.register("しゅうじ", "週次");
+        let dict = CompositeDictionary::with_user_words(system, words, Some(&conn)).unwrap();
+        joined_surface(&convert(&dict, Some(&conn), "しゅうじ"))
+    };
+    assert_eq!(top(POS.get()), "週次");
+    assert_eq!(top(COSTLY), "習字");
 }
 
 /// A user word equal to a system word keeps one entry, the user's, ahead of

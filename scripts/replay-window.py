@@ -34,7 +34,9 @@
 # rather than today's. The
 # base arm writes the baseline over the whole cut log; both arms report on
 # the window (`--from-line L`), the new arm against that baseline. Both
-# binaries must take `--now` (E2n, #390, and later).
+# binaries must take `--now` (E2n, #390, and later). A lextool from #407 on
+# needs a dictionary compiled from #407 on: `--app-dir` lays the user words
+# over it, and an older one has no POS id for them (lextool exits with an error).
 #
 # --all-ranks passes lextool `--all-ranks` (rank 0 selections are replayed
 # too; both arms need a lextool from PR2a-t on, which has the flag). The window itself is unchanged (still from L to the N-th rank>0 line);

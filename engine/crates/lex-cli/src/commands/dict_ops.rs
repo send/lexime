@@ -138,7 +138,7 @@ fn check_user_cost(entries: &EntryMap, pos_id: NonZeroU16) -> Result<(), String>
     match cheapest {
         Some((_, e)) if e.cost == USER_COST => Ok(()),
         Some((reading, e)) => Err(format!(
-            "USER_COST is {USER_COST}, but the cheapest '{USER_POS_TAG}' entry is ({reading}, {}) at {} — set USER_COST (lex-core user_dict) to it and measure the ranking of user words again (#407)",
+            "USER_COST is {USER_COST}, but the cheapest '{USER_POS_TAG}' entry is ({reading}, {}) at {} — set USER_COST (lex-core user_dict) to it and measure the ranking of user words again (engine/data/mozc-pin.txt, step 4 (l))",
             e.surface, e.cost
         )),
         None => Err(format!(

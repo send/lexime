@@ -572,7 +572,10 @@ fn run_snapshot(
 /// Mirrors Sources/AppContext.swift (settings.toml, loaded only when it
 /// exists; a load error leaves the embedded settings) and
 /// Sources/EngineContainer.swift `load` (user dictionary: corrupt → empty,
-/// unreadable → system dictionary only). Change them together.
+/// unreadable → system dictionary only). Change them together. The one
+/// difference: a system dictionary that cannot take user words (no POS id in
+/// its header, #407) is an error here, where the app goes on without them. A
+/// measurement must not drop them.
 mod app_config {
     use std::fs;
     use std::io::ErrorKind;
