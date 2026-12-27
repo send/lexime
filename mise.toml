@@ -35,8 +35,8 @@
 #      test-task-screen` locally (the last reads mise's own JSON output,
 #      whose shape a release can change); the PR runs every other gate.
 #   5. Confirm in the PR's CI logs that each mise job (lint, msrv, accuracy,
-#      audit, swift, read-pin, task-screen) prints the new version under "Check the
-#      installed mise is the pin".
+#      audit, swift, read-pin, task-screen, lint-workflows) prints the new
+#      version under "Check the installed mise is the pin".
 #
 # Format: exactly `min_version = "YYYY.M.P"` on its own line, with no trailing
 # comment or table form; scripts/mise-version.sh refuses anything else. Keep it

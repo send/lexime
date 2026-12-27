@@ -54,6 +54,11 @@ jobs:
             core:
               - 'engine/crates/lex-core/**'
               - 'engine/Cargo.toml'
+              # Every member's manifest: the audit job, which runs on `core`
+              # alone, reads them all (deny.toml skips a crate's licence only
+              # while it says `publish = false`), and such an edit need not
+              # touch Cargo.lock.
+              - 'engine/crates/*/Cargo.toml'
               - 'engine/Cargo.lock'
               - 'engine/deny.toml'
               - 'engine/quarantine-allowlist.toml'
