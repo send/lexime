@@ -91,47 +91,17 @@ final class AppContext {
             atPath: logDir, withIntermediateDirectories: true)
         traceInit(logDir: logDir)
 
-        let settingsPath = (leximeDir as NSString).appendingPathComponent("settings.toml")
-        var settingsLoadError: String?
-        if FileManager.default.fileExists(atPath: settingsPath) {
-            do {
-                try settingsLoadConfig(path: settingsPath)
-                NSLog("Lexime: Custom settings loaded from %@", settingsPath)
-                // Entries the loader kept but will not act on as written (the
-                // kinds are on the engine's `Settings::load_warnings`). The load
-                // succeeded, so without this the setting quietly does nothing,
-                // or not what the file says, with no explanation anywhere. Same
-                // treatment
-                // `ConfigStore.reloadSnippets` gives an unusable snippet body.
-                let loadWarnings = settingsLoadWarnings()
-                for warning in loadWarnings {
-                    NSLog("Lexime: settings at %@: %@", settingsPath, warning)
-                }
-            } catch {
-                NSLog("Lexime: settings config error at %@: %@",
-                      settingsPath, "\(error)")
-                settingsLoadError = "\(error)"
-            }
-        }
-
-        let romajiPath = (leximeDir as NSString).appendingPathComponent("romaji.toml")
-        if FileManager.default.fileExists(atPath: romajiPath) {
-            do {
-                try romajiLoadConfig(path: romajiPath)
-                NSLog("Lexime: Custom romaji loaded from %@", romajiPath)
-            } catch {
-                NSLog("Lexime: romaji config error at %@: %@",
-                      romajiPath, "\(error)")
-            }
-        }
+        // Before anything reads the settings or the romaji table: a config
+        // loaded after the first read is refused.
+        let configFailures = CustomConfig.loadAll(from: leximeDir)
 
         let historyPath = (leximeDir as NSString).appendingPathComponent("user_history.lxud")
         let engineContainer = EngineContainer.load(
             resourcePath: resourcePath,
             userDictPath: config.userDictPath,
             historyPath: historyPath)
-        if let settingsLoadError {
-            engineContainer.recordFailure(.customSettings(detail: settingsLoadError))
+        for failure in configFailures {
+            engineContainer.recordFailure(failure)
         }
 
         let ui = UIServices()

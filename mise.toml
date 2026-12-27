@@ -361,6 +361,7 @@ swiftc -Xcc -fmodule-map-file=generated/lex_engineFFI.modulemap \
   Sources/Controller/ModeController.swift \
   Sources/Controller/DegradedStatus.swift \
   Sources/EngineInitFailure.swift \
+  Sources/CustomConfig.swift \
   Sources/EngineContainer.swift \
   Sources/Services/EngineControlService.swift \
   $TEST_SOURCES \
@@ -375,7 +376,7 @@ depends = ["uniffi-gen"]
 # `Tests/TestRunner.swift` is `@main`, and swiftc rejects both in one module,
 # so — given this single-module build — `main.swift` specifically cannot join
 # the test binary, and the UI files would drag IMKit and SwiftUI into a
-# headless runner. (The nine Sources files the tests actually drive *are*
+# headless runner. (The ten Sources files the tests actually drive *are*
 # linked in; see `test-swift`.) The bug was
 # that nothing covered the remainder — 13 of 22 files under Sources/,
 # `LeximeInputController.swift` among them, were type-checked by no gate at

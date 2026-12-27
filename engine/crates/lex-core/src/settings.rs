@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+use crate::config_toml;
 use crate::snippets::SnippetVariable;
 
 pub const DEFAULT_SETTINGS_TOML: &str = include_str!("default_settings.toml");
@@ -370,67 +371,20 @@ fn parse_trigger_string(s: &str) -> Option<TriggerKey> {
 /// a `[snippets.variables.<name>]` entry, where they are dropped unreported
 /// (see the body).
 pub fn parse_settings_toml(toml_str: &str) -> Result<Settings, SettingsError> {
-    // serde drops keys that no field reads without a word, so a retired
-    // setting, a typo or a key from a newer version would quietly do nothing.
-    // `serde_ignored` sees every key the derive skips, at any depth, from this
-    // one call: the structs stay the only statement of what the file accepts,
-    // and a section or nested table added later is covered without a list to
-    // keep in step. The one blind spot is an internally tagged enum: serde
-    // buffers it before picking the variant, so a stray key inside a
+    // The blind spot of the unread-key report is an internally tagged enum:
+    // serde buffers it before picking the variant, so a stray key inside a
     // `[snippets.variables.<name>]` entry (`SnippetVariable`) is dropped
-    // unreported. An ignored key never rejects the file — `init_custom` is
-    // all-or-nothing, and one unread key must not revert every other custom
-    // value to the defaults.
-    let mut ignored = Vec::new();
-    let mut s: Settings = serde_ignored::deserialize(toml::Deserializer::new(toml_str), |path| {
-        ignored.push(format!(
-            "{} is not a setting this version reads; it has no effect",
-            toml_key_path(&path)
-        ))
-    })
-    .map_err(|e| SettingsError::Parse(e.to_string()))?;
+    // unreported.
+    let (mut s, unread): (Settings, _) =
+        config_toml::parse(toml_str).map_err(|e| SettingsError::Parse(e.to_string()))?;
     validate(&s)?;
     let replaced = replace_unusable_values(&mut s);
     let (parsed, keymap_warnings) = parse_keymap(&s.keymap)?;
     s.keymap_parsed = parsed;
-    s.load_warnings = ignored;
+    s.load_warnings = unread;
     s.load_warnings.extend(replaced);
     s.load_warnings.extend(keymap_warnings);
     Ok(s)
-}
-
-/// A key's path spelled the way TOML would write it, so the warning names the
-/// key the user wrote: `"reranker.x" = 1` at the top level is one quoted key,
-/// not `reranker.x`, which would point at a real setting.
-fn toml_key_path(path: &serde_ignored::Path) -> String {
-    use serde_ignored::Path;
-    match path {
-        Path::Root => String::new(),
-        Path::Seq { parent, index } => join_key(toml_key_path(parent), &index.to_string()),
-        Path::Map { parent, key } => {
-            let bare = !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-            let key = if bare {
-                key.clone()
-            } else {
-                toml::Value::String(key.clone()).to_string()
-            };
-            join_key(toml_key_path(parent), &key)
-        }
-        Path::Some { parent }
-        | Path::NewtypeStruct { parent }
-        | Path::NewtypeVariant { parent } => toml_key_path(parent),
-    }
-}
-
-fn join_key(parent: String, key: &str) -> String {
-    if parent.is_empty() {
-        key.to_string()
-    } else {
-        format!("{parent}.{key}")
-    }
 }
 
 /// The one place the `[keymap]` table's rules are applied: which entry a key
@@ -1362,7 +1316,7 @@ anything = 1
         for (warning, name) in warnings.iter().zip(unread) {
             assert_eq!(
                 warning,
-                &format!("{name} is not a setting this version reads; it has no effect")
+                &format!("{name} is not a key this version reads; it has no effect")
             );
         }
         assert!(warnings[unread.len()].contains("empty"), "{warnings:?}");

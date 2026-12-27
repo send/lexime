@@ -107,6 +107,10 @@ enum DegradedStatus {
             return NSLocalizedString(
                 "⚠️ 設定ファイルの読み込みに失敗（デフォルト設定で動作中）",
                 comment: "Degraded status: custom settings failed")
+        case .customRomaji:
+            return NSLocalizedString(
+                "⚠️ romaji.toml の読み込みに失敗（標準のローマ字表で動作中）",
+                comment: "Degraded status: custom romaji table failed")
         }
     }
 

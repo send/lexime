@@ -98,9 +98,21 @@ fn keymap_get(key_code: u16, has_shift: bool) -> Option<String> {
 /// engine `tracing` output does not reach the shipped build, so a diagnostic
 /// that only logs says nothing to a user. The frontend asks after a successful
 /// load and reports what it gets.
+///
+/// Ask only after `settings_load_config` succeeded: this reads the settings,
+/// which fixes them to the defaults if no file is in effect yet.
 #[uniffi::export]
 fn settings_load_warnings() -> Vec<String> {
     crate::settings::settings().load_warnings().to_vec()
+}
+
+/// `settings_load_warnings` for romaji.toml: the keys outside `[mappings]`,
+/// which nothing reads. Likewise only after `romaji_load_config` succeeded:
+/// this reads the table, which fixes it to the default one if no file is in
+/// effect yet.
+#[uniffi::export]
+fn romaji_load_warnings() -> Vec<String> {
+    RomajiTrie::global().load_warnings().to_vec()
 }
 
 #[uniffi::export]

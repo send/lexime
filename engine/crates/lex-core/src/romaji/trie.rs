@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use lexime_trie::{DoubleArray, TrieSearch};
 
-use super::config::{parse_romaji_toml, RomajiConfigError};
+use super::config::{parse_romaji_toml, RomajiConfig, RomajiConfigError};
 use super::table::DEFAULT_TOML;
 
 /// The trie in effect. The one cell both `init_custom` and the first `global()`
@@ -20,16 +20,24 @@ pub enum TrieLookupResult {
 pub struct RomajiTrie {
     da: DoubleArray<u8>,
     values: Vec<String>,
+    load_warnings: Vec<String>,
 }
 
 impl RomajiTrie {
     fn from_toml(toml_str: &str) -> Result<Self, RomajiConfigError> {
-        let map = parse_romaji_toml(toml_str)?;
+        let RomajiConfig {
+            mappings,
+            load_warnings,
+        } = parse_romaji_toml(toml_str)?;
         // BTreeMap is already sorted — DoubleArray build needs sorted keys
-        let keys: Vec<&[u8]> = map.keys().map(|r| r.as_bytes()).collect();
+        let keys: Vec<&[u8]> = mappings.keys().map(|r| r.as_bytes()).collect();
         let da = DoubleArray::<u8>::build(&keys);
-        let values = map.into_values().collect();
-        Ok(Self { da, values })
+        let values = mappings.into_values().collect();
+        Ok(Self {
+            da,
+            values,
+            load_warnings,
+        })
     }
 
     /// Put a custom TOML in effect. `AlreadyInitialized` once the trie is
@@ -47,6 +55,12 @@ impl RomajiTrie {
         INSTANCE.get_or_init(|| {
             Self::from_toml(DEFAULT_TOML).expect("default romaji TOML must be valid")
         })
+    }
+
+    /// What the loaded file has that nothing reads
+    /// ([`RomajiConfig::load_warnings`]); the embedded default has none.
+    pub fn load_warnings(&self) -> &[String] {
+        &self.load_warnings
     }
 
     pub fn lookup(&self, romaji: &str) -> TrieLookupResult {
@@ -150,7 +164,7 @@ mod tests {
     fn test_all_mappings_roundtrip() {
         let trie = RomajiTrie::global();
         let map = parse_romaji_toml(DEFAULT_TOML).unwrap();
-        for (romaji, kana) in &map {
+        for (romaji, kana) in &map.mappings {
             match trie.lookup(romaji) {
                 TrieLookupResult::Exact(ref k) | TrieLookupResult::ExactAndPrefix(ref k) => {
                     assert_eq!(k, kana, "mapping mismatch for romaji={romaji}");

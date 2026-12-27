@@ -38,4 +38,7 @@ enum EngineInitFailure {
     case historyDeletionLost(detail: String)
     /// Custom settings.toml exists but failed to parse (defaults in effect).
     case customSettings(detail: String)
+    /// Custom romaji.toml exists but could not be used (the embedded table is
+    /// in effect).
+    case customRomaji(detail: String)
 }
