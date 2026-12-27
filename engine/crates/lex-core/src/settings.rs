@@ -66,11 +66,8 @@ pub struct Settings {
     /// the only thing that builds it.
     #[serde(skip)]
     keymap_parsed: BTreeMap<u16, KeyRemap>,
-    /// What the loader kept but will not act on, phrased for a human: keys no
-    /// field reads (`parse_settings_toml`), values `replace_unusable_values`
-    /// replaced and what `parse_keymap` dropped while building
-    /// `keymap_parsed`. Each is recorded by the pass that made the
-    /// decision rather than re-derived here, so the report cannot disagree with
+    /// See [`Settings::load_warnings`]. Each is recorded by the pass that made
+    /// the decision rather than re-derived here, so the report cannot disagree with
     /// the settings about what the file does.
     #[serde(skip)]
     load_warnings: Vec<String>,
@@ -109,8 +106,8 @@ impl Settings {
         parse_trigger_string(&self.snippets.trigger)
     }
 
-    /// Entries the loader kept but will not act on, phrased for a human, so the
-    /// caller that owns the config can tell the user.
+    /// Entries the loader kept but will not act on as written, phrased for a
+    /// human, so the caller that owns the config can tell the user.
     ///
     /// Same shape as `SnippetStore::unusable_keys`, down to the crossing: the
     /// load path keeps the file and drops what it cannot use, and a separate
@@ -188,7 +185,7 @@ pub const DEFAULT_HALF_LIFE_HOURS: f64 = 168.0;
 
 /// Upper bound on the cost-like knobs: every penalty, bonus and weight in
 /// `[cost]` and `[reranker]`, and `history.boost_per_use` / `max_boost`
-/// (`replace_unusable_values` has the list).
+/// (`for_each_cost_knob` is the list).
 ///
 /// The largest power of ten the tightest product holds: a history entry's
 /// `frequency` (u32) times `boost_per_use`. A path's sums stay far inside i64
@@ -525,6 +522,24 @@ fn usable_side(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+/// Expands `$apply!(section.field, args)` for every knob bounded by
+/// [`MAX_COST_KNOB`]: the one list the lower check (`validate`) and the upper
+/// one (`replace_unusable_values`) both read, so a knob cannot get only one.
+macro_rules! for_each_cost_knob {
+    ($apply:ident $(, $arg:expr)?) => {
+        $apply!(cost.segment_penalty $(, $arg)?);
+        $apply!(cost.mixed_script_bonus $(, $arg)?);
+        $apply!(cost.katakana_penalty $(, $arg)?);
+        $apply!(cost.pure_kanji_bonus $(, $arg)?);
+        $apply!(cost.latin_penalty $(, $arg)?);
+        $apply!(reranker.length_variance_weight $(, $arg)?);
+        $apply!(reranker.te_form_kanji_penalty $(, $arg)?);
+        $apply!(reranker.single_char_kanji_penalty $(, $arg)?);
+        $apply!(history.boost_per_use $(, $arg)?);
+        $apply!(history.max_boost $(, $arg)?);
+    };
+}
+
 /// Replace the well-formed numbers the engine cannot use, and report each: a
 /// value above its upper bound becomes the bound (nearer to what the file asks
 /// for than the default is), and NaN, which is near nothing, the default.
@@ -541,29 +556,21 @@ fn usable_side(value: &str) -> Option<String> {
 fn replace_unusable_values(s: &mut Settings) -> Vec<String> {
     let mut warnings = Vec::new();
     macro_rules! at_most {
-        ($max:expr; $($section:ident . $field:ident),+ $(,)?) => {
-            $(if s.$section.$field > $max {
+        ($section:ident . $field:ident, $max:expr) => {
+            if s.$section.$field > $max {
                 warnings.push(format!(
                     "{}.{} = {} is above the maximum; {} is used",
-                    stringify!($section), stringify!($field), s.$section.$field, $max,
+                    stringify!($section),
+                    stringify!($field),
+                    s.$section.$field,
+                    $max,
                 ));
                 s.$section.$field = $max;
-            })+
+            }
         };
     }
-    at_most!(MAX_COST_KNOB;
-        cost.segment_penalty,
-        cost.mixed_script_bonus,
-        cost.katakana_penalty,
-        cost.pure_kanji_bonus,
-        cost.latin_penalty,
-        reranker.length_variance_weight,
-        reranker.te_form_kanji_penalty,
-        reranker.single_char_kanji_penalty,
-        history.boost_per_use,
-        history.max_boost,
-    );
-    at_most!(MAX_NBEST; candidates.nbest);
+    for_each_cost_knob!(at_most, MAX_COST_KNOB);
+    at_most!(candidates.nbest, MAX_NBEST);
     if s.history.half_life_hours.is_nan() {
         warnings.push(format!(
             "history.half_life_hours is not a number; {DEFAULT_HALF_LIFE_HOURS} is used"
@@ -598,19 +605,9 @@ fn validate(s: &Settings) -> Result<(), SettingsError> {
         };
     }
 
-    check_non_negative!(cost.segment_penalty);
-    check_non_negative!(cost.mixed_script_bonus);
-    check_non_negative!(cost.katakana_penalty);
-    check_non_negative!(cost.pure_kanji_bonus);
-    check_non_negative!(cost.latin_penalty);
+    for_each_cost_knob!(check_non_negative);
     check_non_negative!(cost.unknown_word_cost);
 
-    check_non_negative!(reranker.length_variance_weight);
-    check_non_negative!(reranker.te_form_kanji_penalty);
-    check_non_negative!(reranker.single_char_kanji_penalty);
-
-    check_non_negative!(history.boost_per_use);
-    check_non_negative!(history.max_boost);
     check_positive_usize!(history.max_unigrams);
     check_positive_usize!(history.max_bigrams);
     if s.history.half_life_hours <= 0.0 {
@@ -635,6 +632,29 @@ fn validate(s: &Settings) -> Result<(), SettingsError> {
     }
 
     Ok(())
+}
+
+/// The shipped file with some keys' values replaced (test fixture).
+#[cfg(test)]
+pub(crate) fn default_with(changes: &[(&str, &str)]) -> String {
+    let mut toml = DEFAULT_SETTINGS_TOML.to_string();
+    for (key, value) in changes {
+        let prefix = format!("{key} = ");
+        let mut hits = 0;
+        toml = toml
+            .lines()
+            .map(|l| {
+                if l.starts_with(&prefix) {
+                    hits += 1;
+                    format!("{prefix}{value}\n")
+                } else {
+                    format!("{l}\n")
+                }
+            })
+            .collect();
+        assert_eq!(hits, 1, "{key} is in the shipped file once");
+    }
+    toml
 }
 
 #[cfg(test)]
@@ -846,23 +866,6 @@ max_results = 20
         assert!(err.to_string().contains("candidates.max_cost_gap"));
     }
 
-    /// The shipped file with one key's value replaced.
-    fn default_with(key: &str, value: &str) -> String {
-        let prefix = format!("{key} = ");
-        let hits = DEFAULT_SETTINGS_TOML
-            .lines()
-            .filter(|l| l.starts_with(&prefix))
-            .count();
-        assert_eq!(hits, 1, "fixture: {key} is in the shipped file once");
-        DEFAULT_SETTINGS_TOML
-            .lines()
-            .map(|l| match l.starts_with(&prefix) {
-                true => format!("{prefix}{value}\n"),
-                false => format!("{l}\n"),
-            })
-            .collect()
-    }
-
     #[test]
     fn values_above_a_bound_are_clamped_and_reported() {
         type Get = fn(&Settings) -> i64;
@@ -901,11 +904,11 @@ max_results = 20
         ];
         for (name, max, get) in knobs {
             let key = name.split_once('.').unwrap().1;
-            let s = parse_settings_toml(&default_with(key, &max.to_string())).unwrap();
+            let s = parse_settings_toml(&default_with(&[(key, &max.to_string())])).unwrap();
             assert_eq!(get(&s), max, "{name}: the bound itself is usable");
             assert_eq!(s.load_warnings(), &[] as &[String], "{name}");
             for value in [max + 1, i64::MAX] {
-                let s = parse_settings_toml(&default_with(key, &value.to_string())).unwrap();
+                let s = parse_settings_toml(&default_with(&[(key, &value.to_string())])).unwrap();
                 assert_eq!(get(&s), max, "{name} = {value}");
                 assert_eq!(
                     s.load_warnings(),
@@ -922,7 +925,7 @@ max_results = 20
     #[test]
     fn large_values_without_a_bound_are_kept() {
         for key in ["max_results", "max_unigrams", "max_bigrams", "max_cost_gap"] {
-            let s = parse_settings_toml(&default_with(key, &i64::MAX.to_string())).unwrap();
+            let s = parse_settings_toml(&default_with(&[(key, &i64::MAX.to_string())])).unwrap();
             let kept = [
                 s.candidates.max_results as i64,
                 s.history.max_unigrams as i64,
@@ -937,17 +940,17 @@ max_results = 20
     #[test]
     fn half_life_nan_is_replaced_and_inf_is_kept() {
         for nan in ["nan", "+nan", "-nan"] {
-            let s = parse_settings_toml(&default_with("half_life_hours", nan)).unwrap();
+            let s = parse_settings_toml(&default_with(&[("half_life_hours", nan)])).unwrap();
             assert_eq!(s.history.half_life_hours, DEFAULT_HALF_LIFE_HOURS);
             assert_eq!(
                 s.load_warnings(),
                 ["history.half_life_hours is not a number; 168 is used"]
             );
         }
-        let s = parse_settings_toml(&default_with("half_life_hours", "inf")).unwrap();
+        let s = parse_settings_toml(&default_with(&[("half_life_hours", "inf")])).unwrap();
         assert_eq!(s.history.half_life_hours, f64::INFINITY);
         assert_eq!(s.load_warnings(), &[] as &[String]);
-        assert!(parse_settings_toml(&default_with("half_life_hours", "-inf")).is_err());
+        assert!(parse_settings_toml(&default_with(&[("half_life_hours", "-inf")])).is_err());
     }
 
     #[test]

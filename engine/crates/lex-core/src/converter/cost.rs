@@ -220,23 +220,16 @@ impl CostFunction for DefaultCostFunction<'_> {
 mod tests {
     use super::*;
     use crate::converter::testutil::counter_test_conn;
-    use crate::settings::{default_toml, parse_settings_toml};
+    use crate::settings::{default_with, parse_settings_toml};
 
     const COUNTER: u16 = 10;
     const NUMERAL: u16 = 20;
 
     /// The embedded settings with `[cost]` keys replaced (validated).
-    fn cost_with(changes: &[(&str, i64)]) -> CostSettings {
-        let mut toml = default_toml().to_string();
-        for (key, value) in changes {
-            let line = toml
-                .lines()
-                .find(|l| l.starts_with(&format!("{key} =")))
-                .unwrap_or_else(|| panic!("{key} not in the default settings"))
-                .to_string();
-            toml = toml.replace(&line, &format!("{key} = {value}"));
-        }
-        parse_settings_toml(&toml).expect("valid settings").cost
+    fn cost_with(changes: &[(&str, &str)]) -> CostSettings {
+        parse_settings_toml(&default_with(changes))
+            .expect("valid settings")
+            .cost
     }
 
     fn seg(reading: &str, surface: &str, id: u16, cost: i16) -> RichSegment {
@@ -257,8 +250,8 @@ mod tests {
     fn settings_table() -> Vec<CostSettings> {
         vec![
             cost_with(&[]),
-            cost_with(&[("katakana_penalty", 0)]),
-            cost_with(&[("mixed_script_bonus", 0)]),
+            cost_with(&[("katakana_penalty", "0")]),
+            cost_with(&[("mixed_script_bonus", "0")]),
         ]
     }
 
@@ -289,7 +282,7 @@ mod tests {
         let s = seg("びょう", "s", COUNTER, 100);
         for c in [
             cost_with(&[]),
-            cost_with(&[("katakana_penalty", 2000), ("latin_penalty", 10000)]),
+            cost_with(&[("katakana_penalty", "2000"), ("latin_penalty", "10000")]),
         ] {
             assert_eq!(
                 segment_script_in(&c, &s, Some(&digit), Some(&conn)),
@@ -336,8 +329,8 @@ mod tests {
         };
         let mut table = settings_table();
         table.push(cost_with(&[
-            ("katakana_penalty", 2000),
-            ("latin_penalty", 10000),
+            ("katakana_penalty", "2000"),
+            ("latin_penalty", "10000"),
         ]));
         for c in table {
             for (reading, name, unit) in [
