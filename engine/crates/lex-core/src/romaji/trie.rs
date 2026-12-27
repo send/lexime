@@ -5,7 +5,9 @@ use lexime_trie::{DoubleArray, TrieSearch};
 use super::config::{parse_romaji_toml, RomajiConfigError};
 use super::table::DEFAULT_TOML;
 
-static CUSTOM_TOML: OnceLock<String> = OnceLock::new();
+/// The trie in effect. The one cell both `init_custom` and the first `global()`
+/// fill, as in `settings` (#374).
+static INSTANCE: OnceLock<RomajiTrie> = OnceLock::new();
 
 #[derive(Debug, PartialEq)]
 pub enum TrieLookupResult {
@@ -21,29 +23,29 @@ pub struct RomajiTrie {
 }
 
 impl RomajiTrie {
-    /// Set custom TOML before first `global()` call.
+    fn from_toml(toml_str: &str) -> Result<Self, RomajiConfigError> {
+        let map = parse_romaji_toml(toml_str)?;
+        // BTreeMap is already sorted — DoubleArray build needs sorted keys
+        let keys: Vec<&[u8]> = map.keys().map(|r| r.as_bytes()).collect();
+        let da = DoubleArray::<u8>::build(&keys);
+        let values = map.into_values().collect();
+        Ok(Self { da, values })
+    }
+
+    /// Put a custom TOML in effect. `AlreadyInitialized` once the trie is
+    /// fixed, by an earlier call or by the first `global()`.
     pub fn init_custom(toml_content: String) -> Result<(), RomajiConfigError> {
-        // Validate eagerly
-        parse_romaji_toml(&toml_content)?;
-        CUSTOM_TOML
-            .set(toml_content)
+        let trie = Self::from_toml(&toml_content)?;
+        INSTANCE
+            .set(trie)
             .map_err(|_| RomajiConfigError::AlreadyInitialized)
     }
 
-    /// Get or initialize the global singleton.
+    /// The trie in effect; the first call fixes it to the embedded default
+    /// unless `init_custom` came before.
     pub fn global() -> &'static RomajiTrie {
-        static INSTANCE: OnceLock<RomajiTrie> = OnceLock::new();
         INSTANCE.get_or_init(|| {
-            let toml_str = CUSTOM_TOML
-                .get()
-                .map(|s| s.as_str())
-                .unwrap_or(DEFAULT_TOML);
-            let map = parse_romaji_toml(toml_str).expect("romaji TOML must be valid");
-            // BTreeMap is already sorted — DoubleArray build needs sorted keys
-            let keys: Vec<&[u8]> = map.keys().map(|r| r.as_bytes()).collect();
-            let values: Vec<String> = map.values().cloned().collect();
-            let da = DoubleArray::<u8>::build(&keys);
-            RomajiTrie { da, values }
+            Self::from_toml(DEFAULT_TOML).expect("default romaji TOML must be valid")
         })
     }
 

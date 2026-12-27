@@ -135,6 +135,10 @@ fn main() {
         lex_core::settings::init_custom(text).unwrap_or_else(|e| die(format!("settings: {e}")));
     }
     let st = lex_core::settings::settings();
+    // As lextool: a value the loader replaced is not the arm its author meant.
+    for warning in st.load_warnings() {
+        eprintln!("settings: {warning}");
+    }
     // The arm's settings are shown by the probe itself.
     eprintln!(
         "settings: nbest={} max_results={} max_cost_gap={} boost_per_use={} max_boost={} half_life_hours={} max_unigrams={}",

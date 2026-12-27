@@ -628,8 +628,8 @@ fn main() {
     // measured against it (and the accuracy corpus's `[[history]]` is seeded
     // at it), so a run is reproducible given `--now`.
     let now = cli.now.unwrap_or_else(lex_core::user_history::now_epoch);
-    // Before any subcommand runs: settings() fixes on its first read, and a
-    // custom TOML set after that would be ignored without an error.
+    // Before any subcommand runs: settings() fixes on its first read, and
+    // init_custom is an error after that.
     let app_dir = match &cli.command {
         Command::ReplayCommitLog { app_dir, .. } => app_dir.as_deref(),
         _ => None,
