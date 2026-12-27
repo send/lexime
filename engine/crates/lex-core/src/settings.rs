@@ -190,10 +190,10 @@ pub const DEFAULT_HALF_LIFE_HOURS: f64 = 168.0;
 /// The largest power of ten the tightest product holds: a history entry's
 /// `frequency` (u32) times `boost_per_use`. A path's sums stay far inside i64
 /// too; the largest, the length-variance term, is at most `chars³ / 2` times
-/// its weight, which fits up to about 2600 characters (the IME composes at
-/// most 100 bytes of kana). Word and connection costs are i16, so at the bound
-/// a knob already outweighs everything else and clamping to it changes no
-/// intent.
+/// its weight, which fits up to about 2600 characters. Typed kana is flushed
+/// at about 100 bytes; the inputs that skip that check do not come near 2600.
+/// Word and connection costs are i16, so at the bound a knob already outweighs
+/// everything else and clamping to it changes no intent.
 pub const MAX_COST_KNOB: i64 = 1_000_000_000;
 const _: () = assert!((u32::MAX as i64).checked_mul(MAX_COST_KNOB).is_some());
 
@@ -201,8 +201,8 @@ const _: () = assert!((u32::MAX as i64).checked_mul(MAX_COST_KNOB).is_some());
 ///
 /// N-best work grows faster than n. Instructions per reading to build the
 /// candidate list, with a history, against the default 20: 3x at 50, 7x at
-/// 100, 19x at 200, 79x at 500 (#370). At 100 the average reading takes
-/// 10-20 ms and a 32-kana one about a quarter of a second; past that the list
+/// 100, 19x at 200, 79x at 500 (#370). In time, at 100, that is on the order of
+/// 10 ms for an average reading and 200 ms for a 32-kana one; past it the list
 /// visibly lags the typing.
 pub const MAX_NBEST: usize = 100;
 

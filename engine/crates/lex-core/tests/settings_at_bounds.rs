@@ -56,7 +56,7 @@ fn conversion_holds_every_knob_at_its_bound() {
         ("き".to_string(), vec![e("木", 0), e("き", 0)]),
         ("て".to_string(), vec![e("て", 1), e("手", 0)]),
     ]);
-    // 33 kana, the most the session composes (100 bytes).
+    // About the length at which the session flushes typed kana (100 bytes).
     let reading: String = "かきてかきかきかきか".chars().cycle().take(33).collect();
 
     let mut history = UserHistory::new();
