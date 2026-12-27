@@ -160,7 +160,10 @@ fn main() {
         DictKind::Composite => {
             let ud = UserDictionary::open(&a.user_dict)
                 .unwrap_or_else(|e| die(format!("user dict: {e}")));
-            Box::new(CompositeDictionary::new(vec![Arc::new(trie), Arc::new(ud)]))
+            Box::new(
+                CompositeDictionary::with_user_words(trie, Arc::new(ud), Some(&conn))
+                    .unwrap_or_else(|e| die(format!("user dict layer: {e}"))),
+            )
         }
     };
     let hist = open_history(&a.history, now);

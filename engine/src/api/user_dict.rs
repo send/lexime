@@ -39,7 +39,7 @@ impl From<&UserDictOpenReport> for LexUserDictOpenReport {
 #[uniffi::export]
 impl LexUserDictionary {
     #[uniffi::constructor]
-    fn open(path: String) -> Result<Arc<Self>, LexError> {
+    pub(super) fn open(path: String) -> Result<Arc<Self>, LexError> {
         // Recovery-mode open: corruption is quarantined instead of failing, so
         // a corrupt file never permanently disables user-word registration.
         // Err = environmental read failure only (EACCES etc.). Swift consumes

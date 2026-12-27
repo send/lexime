@@ -1359,7 +1359,10 @@ fn main() {
                 .as_deref()
                 .and_then(|d| app_config::user_dict(Path::new(d)))
             {
-                Some(ud) => Box::new(CompositeDictionary::new(vec![Arc::new(trie), Arc::new(ud)])),
+                Some(ud) => Box::new(
+                    CompositeDictionary::with_user_words(trie, Arc::new(ud), Some(&conn))
+                        .unwrap_or_else(|e| die(format!("user dict layer: {e}"))),
+                ),
                 None => Box::new(trie),
             };
             let ctx = ConversionContext::new(&*dict, Some(&conn)).with_history(hist.as_ref(), now);

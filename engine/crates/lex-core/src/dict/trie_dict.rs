@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use lexime_trie::{DoubleArray, DoubleArrayBacked, StableBacking, TrieSearch};
@@ -53,7 +54,7 @@ unsafe impl StableBacking for OwnedMmap {}
 
 pub(super) const MAGIC: &[u8; 4] = b"LXDX";
 pub(super) const VERSION: u8 = 5;
-// magic(4) + version(1) + reserved(3) + trie_len(4) + pool_len(4) + entries_len(4) + reading_count(4) = 24
+// magic(4) + version(1) + user_pos_id(2, 0 = none) + reserved(1) + trie_len(4) + pool_len(4) + entries_len(4) + reading_count(4) = 24
 pub(super) const HEADER_SIZE: usize = 24;
 const ENTRY_SIZE: usize = 13; // str_offset(4) + str_len(2) + cost(2) + left_id(2) + right_id(2) + symbol(1)
 pub(super) const SLOT_SIZE: usize = 6; // entry_offset(4) + count(2)
@@ -166,6 +167,9 @@ impl ValuesStore {
 pub struct TrieDictionary {
     pub(super) trie: TrieStore,
     pub(super) values: ValuesStore,
+    /// POS id of user words laid over this dictionary, from the id.def it was
+    /// compiled with. Id 0 is BOS/EOS, so 0 on disk means none.
+    pub(super) user_pos_id: Option<NonZeroU16>,
     pub(super) _mmap: Option<Arc<Mmap>>,
 }
 
@@ -220,8 +224,18 @@ impl TrieDictionary {
                 entries_data,
                 reading_index,
             },
+            user_pos_id: None,
             _mmap: None,
         }
+    }
+
+    pub fn with_user_pos_id(mut self, id: NonZeroU16) -> Self {
+        self.user_pos_id = Some(id);
+        self
+    }
+
+    pub fn user_pos_id(&self) -> Option<NonZeroU16> {
+        self.user_pos_id
     }
 
     /// Iterate over all `(reading, entries)` pairs in the trie.

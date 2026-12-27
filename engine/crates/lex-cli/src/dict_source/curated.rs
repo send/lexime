@@ -29,8 +29,10 @@ pub(super) enum CostColumn {
 
 /// Base of the sentinel POS ids: the row whose tag is `allowed[i]` carries
 /// `POS_UNRESOLVED_BASE - i` until [`resolve_pos_ids`] replaces it.
-/// Deliberately out of id.def's range (~2700 ids), so an unresolved entry
-/// that somehow reached a compiled dict would fail loudly in conversion.
+/// Deliberately out of id.def's range (~2700 ids). Conversion does not catch
+/// an unresolved entry (`ConnectionMatrix::cost` returns 0 out of range, so it
+/// would slip in silently): `resolve_pos_ids` at compile time is the only
+/// guard.
 ///
 /// Precondition: a sentinel carries only the index into its own source's
 /// allowed-tag array; which source it came from is not recoverable from the

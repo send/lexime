@@ -3,6 +3,7 @@
 //! and an exact `lookup` lists the lattice words before the symbols.
 
 use std::collections::HashSet;
+use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use crate::converter::{build_lattice, joined_surface, ConversionContext};
@@ -83,9 +84,14 @@ fn trie() -> TrieDictionary {
     TrieDictionary::from_entries(production_shaped_entries())
 }
 
+fn with_words(trie: TrieDictionary, words: UserDictionary) -> CompositeDictionary {
+    let trie = trie.with_user_pos_id(NonZeroU16::MIN);
+    CompositeDictionary::with_user_words(trie, Arc::new(words), None).unwrap()
+}
+
 /// The production shape: the system dictionary under an (empty) user dictionary.
 fn composite_of(trie: TrieDictionary) -> CompositeDictionary {
-    CompositeDictionary::new(vec![Arc::new(trie), Arc::new(UserDictionary::new())])
+    with_words(trie, UserDictionary::new())
 }
 
 /// Every proper prefix of every symbol reading the dictionary holds.
@@ -262,7 +268,7 @@ fn user_dict_word_wins_over_equal_symbol() {
     )]);
     let user = UserDictionary::new();
     user.register("こめじるし", "※");
-    let dict = CompositeDictionary::new(vec![Arc::new(sys), Arc::new(user)]);
+    let dict = with_words(sys, user);
 
     let komes: Vec<DictEntry> = dict
         .lookup("こめじるし")

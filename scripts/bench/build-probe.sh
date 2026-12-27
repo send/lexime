@@ -26,8 +26,9 @@
 # build and the worktree's own file restored after: the probe's inputs and
 # timed region are part of the measurement, so arms built from different
 # probe sources would compare the probes, not the engines. The probe needs
-# `--now` in the API (E2n, #390, and later). The source's sha256 is printed
-# with the binaries'.
+# `--now` in the API (E2n, #390, and later) and
+# `CompositeDictionary::with_user_words` (#407, and later). The source's sha256
+# is printed with the binaries'.
 set -euo pipefail
 
 wt=$1 out=$2 tag=$3

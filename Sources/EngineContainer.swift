@@ -134,7 +134,7 @@ final class EngineContainer {
         if userDict != nil, dict != nil {
             do {
                 let composite = try LexDictionary.openWithUserDict(
-                    path: dictPath, userDict: userDict)
+                    path: dictPath, userDict: userDict, conn: conn)
                 NSLog("Lexime: Composite dictionary created (system + user)")
                 dict = composite
             } catch {

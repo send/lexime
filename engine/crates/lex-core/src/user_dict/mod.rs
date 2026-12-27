@@ -1,7 +1,9 @@
 //! User dictionary with runtime word registration.
 //!
-//! HashMap-based dictionary that implements `Dictionary` trait for integration
-//! with `CompositeDictionary`. Uses `RwLock` for interior mutability so that
+//! [`UserDictionary`] stores (reading → surfaces) only. It enters conversion
+//! as a [`CompositeDictionary`](crate::dict::CompositeDictionary) layer
+//! ([`UserWordLayer`]) that gives each word the POS id of the system dictionary
+//! it is laid over. Uses `RwLock` for interior mutability so that
 //! `register`/`unregister` can be called while sessions hold a read reference.
 
 #[cfg(test)]
@@ -10,8 +12,9 @@ mod tests;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use bincode::Options as _;
 use serde::{Deserialize, Serialize};
@@ -33,53 +36,56 @@ const VERSION: u8 = 1;
 /// history store (design §8). Repeated corruption cannot accumulate junk.
 const QUARANTINE_KEEP: usize = 3;
 
-/// POS ID for 名詞,一般 (from id.def).
-const USER_POS_ID: u16 = 1852;
-/// Cost lower than any system entry so user words always win.
+/// id.def tag of the POS every user word has. `dictool compile` resolves it to
+/// an id and stores it in the system dictionary.
+pub const USER_POS_TAG: &str = "名詞,一般,*,*,*,*,*";
+/// Word cost lower than any system entry's. It does not guarantee the top
+/// candidate: ranking is over the whole path, including connection costs and
+/// surface pricing.
 const USER_COST: i16 = -1;
 
-fn make_entry(surface: &str) -> DictEntry {
+fn make_entry(surface: &str, pos_id: NonZeroU16) -> DictEntry {
     DictEntry {
         surface: surface.to_string(),
         cost: USER_COST,
-        left_id: USER_POS_ID,
-        right_id: USER_POS_ID,
+        left_id: pos_id.get(),
+        right_id: pos_id.get(),
         symbol: false,
     }
 }
 
 pub struct UserDictionary {
-    entries: RwLock<HashMap<String, Vec<DictEntry>>>,
+    words: RwLock<HashMap<String, Vec<String>>>,
 }
 
 impl UserDictionary {
     pub fn new() -> Self {
         Self {
-            entries: RwLock::new(HashMap::new()),
+            words: RwLock::new(HashMap::new()),
         }
     }
 
     /// Register a word. Returns `true` if newly added, `false` if already exists.
     pub fn register(&self, reading: &str, surface: &str) -> bool {
-        let mut map = self.entries.write().expect("user_dict lock poisoned");
-        let entries = map.entry(reading.to_string()).or_default();
-        if entries.iter().any(|e| e.surface == surface) {
+        let mut map = self.words.write().expect("user_dict lock poisoned");
+        let surfaces = map.entry(reading.to_string()).or_default();
+        if surfaces.iter().any(|s| s == surface) {
             return false;
         }
-        entries.push(make_entry(surface));
+        surfaces.push(surface.to_string());
         true
     }
 
     /// Unregister a word. Returns `true` if removed, `false` if not found.
     pub fn unregister(&self, reading: &str, surface: &str) -> bool {
-        let mut map = self.entries.write().expect("user_dict lock poisoned");
-        let Some(entries) = map.get_mut(reading) else {
+        let mut map = self.words.write().expect("user_dict lock poisoned");
+        let Some(surfaces) = map.get_mut(reading) else {
             return false;
         };
-        let before = entries.len();
-        entries.retain(|e| e.surface != surface);
-        let removed = entries.len() < before;
-        if entries.is_empty() {
+        let before = surfaces.len();
+        surfaces.retain(|s| s != surface);
+        let removed = surfaces.len() < before;
+        if surfaces.is_empty() {
             map.remove(reading);
         }
         removed
@@ -87,11 +93,11 @@ impl UserDictionary {
 
     /// List all entries as (reading, surface) pairs, sorted by reading.
     pub fn list(&self) -> Vec<(String, String)> {
-        let map = self.entries.read().expect("user_dict lock poisoned");
+        let map = self.words.read().expect("user_dict lock poisoned");
         let mut result: Vec<(String, String)> = Vec::new();
-        for (reading, entries) in map.iter() {
-            for e in entries {
-                result.push((reading.clone(), e.surface.clone()));
+        for (reading, surfaces) in map.iter() {
+            for s in surfaces {
+                result.push((reading.clone(), s.clone()));
             }
         }
         result.sort();
@@ -100,13 +106,13 @@ impl UserDictionary {
 
     /// Serialize to bytes (LXUW format).
     pub fn to_bytes(&self) -> Result<Vec<u8>, io::Error> {
-        let map = self.entries.read().expect("user_dict lock poisoned");
+        let map = self.words.read().expect("user_dict lock poisoned");
         let records: Vec<UserWordRecord> = map
             .iter()
-            .flat_map(|(reading, entries)| {
-                entries.iter().map(move |e| UserWordRecord {
+            .flat_map(|(reading, surfaces)| {
+                surfaces.iter().map(move |s| UserWordRecord {
                     reading: reading.clone(),
-                    surface: e.surface.clone(),
+                    surface: s.clone(),
                 })
             })
             .collect();
@@ -142,14 +148,12 @@ impl UserDictionary {
             .deserialize(body)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
-        let mut map: HashMap<String, Vec<DictEntry>> = HashMap::new();
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
         for rec in records {
-            map.entry(rec.reading)
-                .or_default()
-                .push(make_entry(&rec.surface));
+            map.entry(rec.reading).or_default().push(rec.surface);
         }
         Ok(Self {
-            entries: RwLock::new(map),
+            words: RwLock::new(map),
         })
     }
 
@@ -243,20 +247,43 @@ impl Default for UserDictionary {
     }
 }
 
-impl Dictionary for UserDictionary {
+/// The user words as a dictionary layer, each with `pos_id`. Shares the words
+/// with their owner, so register / unregister are visible at once. Built by
+/// [`CompositeDictionary::with_user_words`](crate::dict::CompositeDictionary::with_user_words).
+pub(crate) struct UserWordLayer {
+    words: Arc<UserDictionary>,
+    pos_id: NonZeroU16,
+}
+
+impl UserWordLayer {
+    pub(crate) fn new(words: Arc<UserDictionary>, pos_id: NonZeroU16) -> Self {
+        Self { words, pos_id }
+    }
+
+    fn entries(&self, surfaces: &[String]) -> Vec<DictEntry> {
+        surfaces
+            .iter()
+            .map(|s| make_entry(s, self.pos_id))
+            .collect()
+    }
+}
+
+impl Dictionary for UserWordLayer {
     fn lookup(&self, reading: &str) -> Vec<DictEntry> {
-        let map = self.entries.read().expect("user_dict lock poisoned");
-        map.get(reading).cloned().unwrap_or_default()
+        let map = self.words.words.read().expect("user_dict lock poisoned");
+        map.get(reading)
+            .map(|s| self.entries(s))
+            .unwrap_or_default()
     }
 
     fn predict(&self, prefix: &str, max_results: usize) -> Vec<SearchResult> {
-        let map = self.entries.read().expect("user_dict lock poisoned");
+        let map = self.words.words.read().expect("user_dict lock poisoned");
         let mut results: Vec<SearchResult> = map
             .iter()
             .filter(|(k, _)| k.starts_with(prefix))
             .map(|(k, v)| SearchResult {
                 reading: k.clone(),
-                entries: v.clone(),
+                entries: self.entries(v),
             })
             .collect();
         results.sort_by(|a, b| a.reading.cmp(&b.reading));
@@ -265,7 +292,7 @@ impl Dictionary for UserDictionary {
     }
 
     fn common_prefix_search(&self, query: &str) -> Vec<SearchResult> {
-        let map = self.entries.read().expect("user_dict lock poisoned");
+        let map = self.words.words.read().expect("user_dict lock poisoned");
         let mut results = Vec::new();
         // Check all prefixes of query against the HashMap
         for end in 1..=query.len() {
@@ -274,10 +301,10 @@ impl Dictionary for UserDictionary {
                 continue;
             }
             let prefix = &query[..end];
-            if let Some(entries) = map.get(prefix) {
+            if let Some(surfaces) = map.get(prefix) {
                 results.push(SearchResult {
                     reading: prefix.to_string(),
-                    entries: entries.clone(),
+                    entries: self.entries(surfaces),
                 });
             }
         }
@@ -286,7 +313,7 @@ impl Dictionary for UserDictionary {
 }
 
 /// Flat serialization record — only (reading, surface) pairs are persisted.
-/// POS and cost are constants, restored on load.
+/// Cost is a constant and the POS comes from the system dictionary.
 #[derive(Serialize, Deserialize)]
 struct UserWordRecord {
     reading: String,

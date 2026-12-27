@@ -409,13 +409,11 @@ fn a_boosted_path_passes_an_unlearned_symbol() {
 /// symbol is not added.
 #[test]
 fn a_user_dict_word_with_the_surface_keeps_the_symbol_out() {
-    let system = std::sync::Arc::new(yomi_dict(&["※"]));
+    let system = yomi_dict(&["※"]).with_user_pos_id(std::num::NonZeroU16::MIN);
     let user = UserDictionary::new();
     user.register(R, "※");
-    let dict = CompositeDictionary::new(vec![
-        system as std::sync::Arc<dyn Dictionary>,
-        std::sync::Arc::new(user),
-    ]);
+    let dict =
+        CompositeDictionary::with_user_words(system, std::sync::Arc::new(user), None).unwrap();
     let (out, placed) = pipeline(&dict, None, None, R, 20);
     assert!(placed.is_none(), "{placed:?}");
     let listed: Vec<_> = out.iter().filter(|p| p.surface_key_eq("※")).collect();

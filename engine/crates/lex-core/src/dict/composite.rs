@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{DictEntry, Dictionary, SearchResult};
+use super::connection::ConnectionMatrix;
+use super::{DictEntry, DictError, Dictionary, SearchResult, TrieDictionary};
+use crate::user_dict::{UserDictionary, UserWordLayer};
 
 /// A dictionary that merges results from multiple layers.
 ///
@@ -15,6 +17,30 @@ pub struct CompositeDictionary {
 impl CompositeDictionary {
     pub fn new(layers: Vec<Arc<dyn Dictionary>>) -> Self {
         Self { layers }
+    }
+
+    /// The system dictionary under the user words: the one way user words
+    /// become a layer. They take the POS id `system` carries; it is an error
+    /// if there is none, or if it is outside `conn` (whose cost lookup returns
+    /// 0 for an id out of range).
+    pub fn with_user_words(
+        system: TrieDictionary,
+        words: Arc<UserDictionary>,
+        conn: Option<&ConnectionMatrix>,
+    ) -> Result<Self, DictError> {
+        let pos_id = system.user_pos_id().ok_or(DictError::MissingUserPosId)?;
+        if let Some(conn) = conn {
+            if pos_id.get() >= conn.num_ids() {
+                return Err(DictError::UserPosIdOutOfRange {
+                    id: pos_id.get(),
+                    num_ids: conn.num_ids(),
+                });
+            }
+        }
+        Ok(Self::new(vec![
+            Arc::new(system),
+            Arc::new(UserWordLayer::new(words, pos_id)),
+        ]))
     }
 }
 

@@ -40,6 +40,13 @@ pub enum DictError {
     #[error("unsupported version: {0}")]
     UnsupportedVersion(u8),
 
+    /// The system dictionary cannot carry user words: its header has no POS id.
+    #[error("dictionary has no user-word POS id (rebuild it with `dictool compile`)")]
+    MissingUserPosId,
+
+    #[error("user-word POS id {id} is outside the connection matrix ({num_ids} ids)")]
+    UserPosIdOutOfRange { id: u16, num_ids: u16 },
+
     /// Failure bubbled up from the `lexime_trie` loader for the embedded
     /// trie section. Preserves the original `TrieError` variant so
     /// callers can distinguish (e.g.) alignment problems from structural
