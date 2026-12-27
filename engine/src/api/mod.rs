@@ -89,11 +89,12 @@ fn keymap_get(key_code: u16, has_shift: bool) -> Option<String> {
         .map(|s| s.to_string())
 }
 
-/// Entries the loader kept but will not act on — a key no setting reads (a
-/// retired setting, a typo), or a `[keymap]` entry with an empty side or a
-/// spelling shadowed by another naming the same key code. The file is still
-/// valid, so `settings_load_config` returns `Ok` and these would otherwise be
-/// invisible: the setting just does nothing.
+/// Entries the loader kept but will not act on as written — a key no setting
+/// reads (a retired setting, a typo), a number the engine cannot use (above
+/// the setting's upper bound, or NaN), or a `[keymap]` entry with an empty
+/// side or a spelling shadowed by another naming the same key code. The file
+/// is still valid, so `settings_load_config` returns `Ok` and these would otherwise be
+/// invisible: the setting just does nothing, or not what the file says.
 ///
 /// Same crossing as `LexSnippetStore::unusable_keys`, for the same reason —
 /// engine `tracing` output does not reach the shipped build, so a diagnostic

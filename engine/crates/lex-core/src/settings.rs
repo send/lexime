@@ -1,6 +1,7 @@
 //! Global settings loaded from TOML, following the same OnceLock pattern as romaji config.
 //!
-//! - `init_custom(toml_content)` sets a custom TOML before first `settings()` call
+//! - `init_custom(toml_content)` sets the settings before the first `settings()`
+//!   call; after it, it is an error
 //! - `settings()` returns `&'static Settings` (lazy-init singleton)
 //! - Default values are embedded via `include_str!("default_settings.toml")`
 
@@ -13,25 +14,25 @@ use crate::snippets::SnippetVariable;
 
 pub const DEFAULT_SETTINGS_TOML: &str = include_str!("default_settings.toml");
 
-static CUSTOM_TOML: OnceLock<String> = OnceLock::new();
+/// The settings in effect. The one cell both `init_custom` and the first
+/// `settings()` fill, so a custom file is either what `settings()` returns or
+/// an error — never stored somewhere nothing reads it (#374).
+static INSTANCE: OnceLock<Settings> = OnceLock::new();
 
-/// Set custom TOML before first `settings()` call.
+/// Put a custom TOML in effect. `AlreadyInitialized` once the settings are
+/// fixed, by an earlier call or by the first `settings()`.
 pub fn init_custom(toml_content: String) -> Result<(), SettingsError> {
-    parse_settings_toml(&toml_content)?;
-    CUSTOM_TOML
-        .set(toml_content)
+    let settings = parse_settings_toml(&toml_content)?;
+    INSTANCE
+        .set(settings)
         .map_err(|_| SettingsError::AlreadyInitialized)
 }
 
-/// Get or initialize the global settings singleton.
+/// The settings in effect; the first call fixes them to the embedded defaults
+/// unless `init_custom` came before.
 pub fn settings() -> &'static Settings {
-    static INSTANCE: OnceLock<Settings> = OnceLock::new();
     INSTANCE.get_or_init(|| {
-        let toml_str = CUSTOM_TOML
-            .get()
-            .map(|s| s.as_str())
-            .unwrap_or(DEFAULT_SETTINGS_TOML);
-        parse_settings_toml(toml_str).expect("settings TOML must be valid")
+        parse_settings_toml(DEFAULT_SETTINGS_TOML).expect("default settings TOML must be valid")
     })
 }
 
@@ -66,8 +67,9 @@ pub struct Settings {
     #[serde(skip)]
     keymap_parsed: BTreeMap<u16, KeyRemap>,
     /// What the loader kept but will not act on, phrased for a human: keys no
-    /// field reads (`parse_settings_toml`) and what `parse_keymap` dropped while
-    /// building `keymap_parsed`. Each is recorded by the pass that made the
+    /// field reads (`parse_settings_toml`), values `replace_unusable_values`
+    /// replaced and what `parse_keymap` dropped while building
+    /// `keymap_parsed`. Each is recorded by the pass that made the
     /// decision rather than re-derived here, so the report cannot disagree with
     /// the settings about what the file does.
     #[serde(skip)]
@@ -119,12 +121,15 @@ impl Settings {
     /// prints the same list for a file the user has not loaded yet, and lextool
     /// prints it for the file it loads.
     ///
-    /// Three kinds:
+    /// Four kinds:
     ///
     /// - a key no setting reads — a retired setting, a typo, or one from a newer
     ///   version — named by its TOML key path. Its value is not looked at.
     ///   `parse_settings_toml` records these, at any depth except inside a
     ///   snippet variable entry;
+    /// - a number of the right form that the engine cannot use — above the
+    ///   setting's upper bound, or NaN — with the value used instead
+    ///   (`replace_unusable_values`);
     /// - an empty mapping, which `keymap_get` reports as unmapped;
     /// - several table entries naming the same key code. `u16::from_str` accepts
     ///   `10`, `010` and `+10` alike, and the raw TOML table is keyed on the
@@ -178,10 +183,37 @@ fn default_single_char_kanji_penalty() -> i64 {
     DEFAULT_SINGLE_CHAR_KANJI_PENALTY
 }
 
+/// Default half-life of a learned boost, in hours.
+pub const DEFAULT_HALF_LIFE_HOURS: f64 = 168.0;
+
+/// Upper bound on the cost-like knobs: every penalty, bonus and weight in
+/// `[cost]` and `[reranker]`, and `history.boost_per_use` / `max_boost`
+/// (`replace_unusable_values` has the list).
+///
+/// The largest power of ten the tightest product holds: a history entry's
+/// `frequency` (u32) times `boost_per_use`. A path's sums stay far inside i64
+/// too; the largest, the length-variance term, is at most `chars³ / 2` times
+/// its weight, which fits up to about 2600 characters (the IME composes at
+/// most 100 bytes of kana). Word and connection costs are i16, so at the bound
+/// a knob already outweighs everything else and clamping to it changes no
+/// intent.
+pub const MAX_COST_KNOB: i64 = 1_000_000_000;
+const _: () = assert!((u32::MAX as i64).checked_mul(MAX_COST_KNOB).is_some());
+
+/// Upper bound on `candidates.nbest`.
+///
+/// N-best work grows faster than n. Instructions per reading to build the
+/// candidate list, with a history, against the default 20: 3x at 50, 7x at
+/// 100, 19x at 200, 79x at 500 (#370). At 100 the average reading takes
+/// 10-20 ms and a 32-kana one about a quarter of a second; past that the list
+/// visibly lags the typing.
+pub const MAX_NBEST: usize = 100;
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct HistorySettings {
     pub boost_per_use: i64,
     pub max_boost: i64,
+    /// `inf` is valid: learned boosts never decay.
     pub half_life_hours: f64,
     pub max_unigrams: usize,
     pub max_bigrams: usize,
@@ -261,16 +293,23 @@ fn default_candidate_max_cost_gap() -> i64 {
     DEFAULT_CANDIDATE_MAX_COST_GAP
 }
 
-fn default_snippet_trigger() -> String {
-    "ctrl+shift+/".to_string()
+/// The container-level default fills an omitted field from `Default`, the same
+/// value an omitted `[snippets]` table gets, so the two cannot disagree (#372).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SnippetSettings {
+    /// Empty = the snippet mode is off.
+    pub trigger: String,
+    pub variables: HashMap<String, SnippetVariable>,
 }
 
-#[derive(Debug, Clone, Deserialize, Default)]
-pub struct SnippetSettings {
-    #[serde(default = "default_snippet_trigger")]
-    pub trigger: String,
-    #[serde(default)]
-    pub variables: HashMap<String, SnippetVariable>,
+impl Default for SnippetSettings {
+    fn default() -> Self {
+        Self {
+            trigger: "ctrl+shift+/".to_string(),
+            variables: HashMap::new(),
+        }
+    }
 }
 
 /// Parsed trigger key descriptor for character-based matching.
@@ -354,9 +393,11 @@ pub fn parse_settings_toml(toml_str: &str) -> Result<Settings, SettingsError> {
     })
     .map_err(|e| SettingsError::Parse(e.to_string()))?;
     validate(&s)?;
+    let replaced = replace_unusable_values(&mut s);
     let (parsed, keymap_warnings) = parse_keymap(&s.keymap)?;
     s.keymap_parsed = parsed;
     s.load_warnings = ignored;
+    s.load_warnings.extend(replaced);
     s.load_warnings.extend(keymap_warnings);
     Ok(s)
 }
@@ -484,6 +525,57 @@ fn usable_side(value: &str) -> Option<String> {
     (!value.is_empty()).then(|| value.to_string())
 }
 
+/// Replace the well-formed numbers the engine cannot use, and report each: a
+/// value above its upper bound becomes the bound (nearer to what the file asks
+/// for than the default is), and NaN, which is near nothing, the default.
+///
+/// Replaced rather than rejected for `parse_keymap`'s reason: these files
+/// loaded before the bounds existed, and rejecting one would revert every
+/// other custom value. This is the only place the bounds are applied, so the
+/// readers of a setting need no check of their own.
+///
+/// Without a bound, because a large value does no harm: `max_results` (the
+/// prediction scan stops at a fixed number of readings), `max_unigrams` /
+/// `max_bigrams` (only compared with a count), `max_cost_gap` (`i64::MAX`
+/// turns the bound off, and its arithmetic saturates).
+fn replace_unusable_values(s: &mut Settings) -> Vec<String> {
+    let mut warnings = Vec::new();
+    macro_rules! at_most {
+        ($max:expr; $($section:ident . $field:ident),+ $(,)?) => {
+            $(if s.$section.$field > $max {
+                warnings.push(format!(
+                    "{}.{} = {} is above the maximum; {} is used",
+                    stringify!($section), stringify!($field), s.$section.$field, $max,
+                ));
+                s.$section.$field = $max;
+            })+
+        };
+    }
+    at_most!(MAX_COST_KNOB;
+        cost.segment_penalty,
+        cost.mixed_script_bonus,
+        cost.katakana_penalty,
+        cost.pure_kanji_bonus,
+        cost.latin_penalty,
+        reranker.length_variance_weight,
+        reranker.te_form_kanji_penalty,
+        reranker.single_char_kanji_penalty,
+        history.boost_per_use,
+        history.max_boost,
+    );
+    at_most!(MAX_NBEST; candidates.nbest);
+    if s.history.half_life_hours.is_nan() {
+        warnings.push(format!(
+            "history.half_life_hours is not a number; {DEFAULT_HALF_LIFE_HOURS} is used"
+        ));
+        s.history.half_life_hours = DEFAULT_HALF_LIFE_HOURS;
+    }
+    warnings
+}
+
+/// Reject the values that were never accepted (negative, zero where it means
+/// nothing, a malformed trigger). A value newly found unusable goes to
+/// [`replace_unusable_values`] instead.
 fn validate(s: &Settings) -> Result<(), SettingsError> {
     macro_rules! check_non_negative {
         ($section:ident . $field:ident) => {
@@ -577,7 +669,7 @@ mod tests {
         );
         assert_eq!(s.history.boost_per_use, 3000);
         assert_eq!(s.history.max_boost, 15000);
-        assert!((s.history.half_life_hours - 168.0).abs() < f64::EPSILON);
+        assert_eq!(s.history.half_life_hours, DEFAULT_HALF_LIFE_HOURS);
         assert_eq!(s.history.max_unigrams, 10000);
         assert_eq!(s.history.max_bigrams, 10000);
         assert_eq!(s.candidates.nbest, 20);
@@ -752,6 +844,126 @@ max_results = 20
         assert_eq!(s.candidates.max_cost_gap, 12000);
         let err = parse_settings_toml(&with("-1")).unwrap_err();
         assert!(err.to_string().contains("candidates.max_cost_gap"));
+    }
+
+    /// The shipped file with one key's value replaced.
+    fn default_with(key: &str, value: &str) -> String {
+        let prefix = format!("{key} = ");
+        let hits = DEFAULT_SETTINGS_TOML
+            .lines()
+            .filter(|l| l.starts_with(&prefix))
+            .count();
+        assert_eq!(hits, 1, "fixture: {key} is in the shipped file once");
+        DEFAULT_SETTINGS_TOML
+            .lines()
+            .map(|l| match l.starts_with(&prefix) {
+                true => format!("{prefix}{value}\n"),
+                false => format!("{l}\n"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn values_above_a_bound_are_clamped_and_reported() {
+        type Get = fn(&Settings) -> i64;
+        let knobs: [(&str, i64, Get); 11] = [
+            ("cost.segment_penalty", MAX_COST_KNOB, |s| {
+                s.cost.segment_penalty
+            }),
+            ("cost.mixed_script_bonus", MAX_COST_KNOB, |s| {
+                s.cost.mixed_script_bonus
+            }),
+            ("cost.katakana_penalty", MAX_COST_KNOB, |s| {
+                s.cost.katakana_penalty
+            }),
+            ("cost.pure_kanji_bonus", MAX_COST_KNOB, |s| {
+                s.cost.pure_kanji_bonus
+            }),
+            ("cost.latin_penalty", MAX_COST_KNOB, |s| {
+                s.cost.latin_penalty
+            }),
+            ("reranker.length_variance_weight", MAX_COST_KNOB, |s| {
+                s.reranker.length_variance_weight
+            }),
+            ("reranker.te_form_kanji_penalty", MAX_COST_KNOB, |s| {
+                s.reranker.te_form_kanji_penalty
+            }),
+            ("reranker.single_char_kanji_penalty", MAX_COST_KNOB, |s| {
+                s.reranker.single_char_kanji_penalty
+            }),
+            ("history.boost_per_use", MAX_COST_KNOB, |s| {
+                s.history.boost_per_use
+            }),
+            ("history.max_boost", MAX_COST_KNOB, |s| s.history.max_boost),
+            ("candidates.nbest", MAX_NBEST as i64, |s| {
+                s.candidates.nbest as i64
+            }),
+        ];
+        for (name, max, get) in knobs {
+            let key = name.split_once('.').unwrap().1;
+            let s = parse_settings_toml(&default_with(key, &max.to_string())).unwrap();
+            assert_eq!(get(&s), max, "{name}: the bound itself is usable");
+            assert_eq!(s.load_warnings(), &[] as &[String], "{name}");
+            for value in [max + 1, i64::MAX] {
+                let s = parse_settings_toml(&default_with(key, &value.to_string())).unwrap();
+                assert_eq!(get(&s), max, "{name} = {value}");
+                assert_eq!(
+                    s.load_warnings(),
+                    [format!(
+                        "{name} = {value} is above the maximum; {max} is used"
+                    )]
+                );
+                // The rest of the file is kept.
+                assert_eq!(s.keymap_get(10, false), Some("]"));
+            }
+        }
+    }
+
+    #[test]
+    fn large_values_without_a_bound_are_kept() {
+        for key in ["max_results", "max_unigrams", "max_bigrams", "max_cost_gap"] {
+            let s = parse_settings_toml(&default_with(key, &i64::MAX.to_string())).unwrap();
+            let kept = [
+                s.candidates.max_results as i64,
+                s.history.max_unigrams as i64,
+                s.history.max_bigrams as i64,
+                s.candidates.max_cost_gap,
+            ];
+            assert_eq!(kept.iter().filter(|v| **v == i64::MAX).count(), 1, "{key}");
+            assert_eq!(s.load_warnings(), &[] as &[String], "{key}");
+        }
+    }
+
+    #[test]
+    fn half_life_nan_is_replaced_and_inf_is_kept() {
+        for nan in ["nan", "+nan", "-nan"] {
+            let s = parse_settings_toml(&default_with("half_life_hours", nan)).unwrap();
+            assert_eq!(s.history.half_life_hours, DEFAULT_HALF_LIFE_HOURS);
+            assert_eq!(
+                s.load_warnings(),
+                ["history.half_life_hours is not a number; 168 is used"]
+            );
+        }
+        let s = parse_settings_toml(&default_with("half_life_hours", "inf")).unwrap();
+        assert_eq!(s.history.half_life_hours, f64::INFINITY);
+        assert_eq!(s.load_warnings(), &[] as &[String]);
+        assert!(parse_settings_toml(&default_with("half_life_hours", "-inf")).is_err());
+    }
+
+    #[test]
+    fn snippet_trigger_defaults_with_or_without_the_table() {
+        let trigger = "trigger = \"ctrl+shift+/\"\n";
+        let table = format!("[snippets]\n{trigger}");
+        assert!(DEFAULT_SETTINGS_TOML.contains(&table), "fixture");
+        let parse = |to: &str| {
+            parse_settings_toml(&DEFAULT_SETTINGS_TOML.replace(&table, to))
+                .unwrap()
+                .snippets
+                .trigger
+        };
+        assert_eq!(parse(""), "ctrl+shift+/", "no table");
+        assert_eq!(parse("[snippets]\n"), "ctrl+shift+/", "table, no trigger");
+        assert_eq!(parse("[snippets]\ntrigger = \"\"\n"), "", "turned off");
     }
 
     #[test]

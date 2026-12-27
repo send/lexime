@@ -523,12 +523,18 @@ what a generic reviewer misses:
   and the file still loads. Rejecting was tried and reversed: `init_custom` is
   all-or-nothing, so one bad entry would revert every other custom value
   (costs, history limits, snippet trigger, the working key mappings) to the
-  defaults. A *malformed* entry — unparseable key_code, wrong arity — is a
-  different case and still rejects the file. Both drops are reported, over the
-  FFI, because engine `tracing` does not reach the shipped build
-  (`settings_load_warnings`, `LexSnippetStore::unusable_keys`); the rules are
-  in SPEC.md § キーリマップ. Findings proposing to reject on an empty value, or
-  to log the drop instead of returning it, re-litigate this — do not raise them.
+  defaults. A well-formed number the engine cannot use gets the same treatment:
+  above its upper bound it is clamped to the bound, and a NaN half-life becomes
+  the default (`replace_unusable_values`, the one place; SPEC.md §
+  settings.toml has the bounds, and which knobs have none on purpose). A
+  *malformed* entry — unparseable key_code, wrong arity — is a different case
+  and still rejects the file, as do the negative and zero values that were
+  never accepted. Every drop or replacement is reported, over the FFI, because
+  engine `tracing` does not reach the shipped build (`settings_load_warnings`,
+  `LexSnippetStore::unusable_keys`); the rules are in SPEC.md § キーリマップ and
+  § settings.toml. Findings proposing to reject on an empty, too large or NaN
+  value, or to log the drop instead of returning it, re-litigate this — do not
+  raise them.
 - **Unread settings keys warn, not reject (settled)**: a key in settings.toml
   that no field reads (a retired setting, a typo, a key from a newer version) is
   accepted and reported through the same `settings_load_warnings` list, found by
