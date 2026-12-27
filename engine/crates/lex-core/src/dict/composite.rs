@@ -7,9 +7,9 @@ use crate::user_dict::{UserDictionary, UserWordLayer};
 
 /// A dictionary that merges results from multiple layers.
 ///
-/// Layers are searched in order; later layers have higher priority.
-/// Duplicate entries (same reading + surface) are deduplicated, keeping
-/// the lowest cost across all layers.
+/// Of duplicate entries (same reading + surface) across the layers, the first
+/// in [`DictEntry::lookup_order`] is kept; an equal one keeps the earlier
+/// layer's.
 pub struct CompositeDictionary {
     layers: Vec<Arc<dyn Dictionary>>,
 }
@@ -50,7 +50,7 @@ impl CompositeDictionary {
 /// equal cost keep first-seen order (layer order, then each layer's own
 /// order), so the lattice — and every equal-cost tie decided by node order —
 /// is the same on every lookup.
-fn dedup_cheapest<K: std::hash::Hash + Eq>(
+fn dedup_first<K: std::hash::Hash + Eq>(
     entries: Vec<DictEntry>,
     key: impl Fn(&DictEntry) -> K,
 ) -> Vec<DictEntry> {
@@ -74,9 +74,9 @@ fn dedup_cheapest<K: std::hash::Hash + Eq>(
     result
 }
 
-/// Deduplicate entries by surface, keeping the lowest cost for each.
+/// Deduplicate entries by surface, keeping the first in lookup order.
 fn dedup_entries(entries: Vec<DictEntry>) -> Vec<DictEntry> {
-    dedup_cheapest(entries, |e| e.surface.clone())
+    dedup_first(entries, |e| e.surface.clone())
 }
 
 /// Deduplicate entries by (surface, left_id, right_id), preserving POS variants.
@@ -84,7 +84,7 @@ fn dedup_entries(entries: Vec<DictEntry>) -> Vec<DictEntry> {
 /// Unlike `dedup_entries` (which collapses by surface only), this keeps all
 /// POS variants so that the Viterbi lattice can score connection costs correctly.
 fn merge_entries(entries: Vec<DictEntry>) -> Vec<DictEntry> {
-    dedup_cheapest(entries, |e| (e.surface.clone(), e.left_id, e.right_id))
+    dedup_first(entries, |e| (e.surface.clone(), e.left_id, e.right_id))
 }
 
 /// Merge search results by reading, preserving POS variants within each reading.

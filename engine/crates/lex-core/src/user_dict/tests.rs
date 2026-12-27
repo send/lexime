@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 
 use super::*;
-use crate::dict::connection::ConnectionMatrix;
+use crate::converter::testutil::{entry_with_id, zero_conn_with_fw};
 use crate::dict::{CompositeDictionary, DictError, Dictionary, TrieDictionary};
 
 const POS: NonZeroU16 = NonZeroU16::new(7).unwrap();
@@ -65,13 +65,13 @@ fn unregister_last_entry_removes_key() {
 
 #[test]
 fn unregister_not_found() {
-    let dict = Arc::new(UserDictionary::new());
+    let dict = UserDictionary::new();
     assert!(!dict.unregister("しゅうじ", "週次"));
 }
 
 #[test]
 fn list_sorted() {
-    let dict = Arc::new(UserDictionary::new());
+    let dict = UserDictionary::new();
     dict.register("みかん", "蜜柑");
     dict.register("あいう", "愛雨");
     dict.register("かき", "柿");
@@ -122,18 +122,15 @@ fn common_prefix_search_finds_prefixes() {
 
 #[test]
 fn serialize_roundtrip() {
-    let dict = Arc::new(UserDictionary::new());
+    let dict = UserDictionary::new();
     dict.register("しゅうじ", "週次");
     dict.register("かき", "柿");
 
     let bytes = dict.to_bytes().unwrap();
-    let loaded = Arc::new(UserDictionary::from_bytes(&bytes).unwrap());
+    let loaded = UserDictionary::from_bytes(&bytes).unwrap();
 
-    let entries = layer(&loaded).lookup("しゅうじ");
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].surface, "週次");
-    assert_eq!(entries[0].cost, USER_COST);
-    assert_eq!(layer(&loaded).lookup("かき").len(), 1);
+    assert_eq!(loaded.list(), dict.list());
+    assert_eq!(loaded.list().len(), 2);
 }
 
 #[test]
@@ -141,21 +138,21 @@ fn file_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("test_user_dict.lxuw");
 
-    let dict = Arc::new(UserDictionary::new());
+    let dict = UserDictionary::new();
     dict.register("しゅうじ", "週次");
     dict.register("かき", "柿");
     dict.save(&path).unwrap();
 
-    let loaded = Arc::new(UserDictionary::open(&path).unwrap());
+    let loaded = UserDictionary::open(&path).unwrap();
+    assert_eq!(loaded.list(), dict.list());
     assert_eq!(loaded.list().len(), 2);
-    assert_eq!(layer(&loaded).lookup("しゅうじ")[0].surface, "週次");
 }
 
 #[test]
 fn open_nonexistent_returns_empty() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("does_not_exist.lxuw");
-    let dict = Arc::new(UserDictionary::open(&path).unwrap());
+    let dict = UserDictionary::open(&path).unwrap();
     assert!(dict.list().is_empty());
 }
 
@@ -221,14 +218,16 @@ fn open_recovering_nonexistent_is_clean() {
 fn open_recovering_valid_is_clean() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("user_dict.lxuw");
-    let dict = Arc::new(UserDictionary::new());
+    let dict = UserDictionary::new();
     dict.register("しゅうじ", "週次");
     dict.save(&path).unwrap();
 
     let (loaded, report) = UserDictionary::open_recovering(&path).unwrap();
-    let loaded = Arc::new(loaded);
     assert!(!report.data_loss_suspected());
-    assert_eq!(layer(&loaded).lookup("しゅうじ")[0].surface, "週次");
+    assert_eq!(
+        loaded.list(),
+        [("しゅうじ".to_string(), "週次".to_string())]
+    );
     assert!(corrupt_files(dir.path()).is_empty());
 }
 
@@ -249,7 +248,7 @@ fn strict_open_corrupt_errors_without_side_effects() {
 fn save_leaves_no_stray_tmp() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("user_dict.lxuw");
-    let dict = Arc::new(UserDictionary::new());
+    let dict = UserDictionary::new();
     dict.register("かき", "柿");
     dict.save(&path).unwrap();
 
@@ -290,21 +289,7 @@ fn open_recovering_rotates_quarantine() {
 }
 
 fn system() -> TrieDictionary {
-    TrieDictionary::from_entries([(
-        "かき".to_string(),
-        vec![DictEntry {
-            surface: "柿".to_string(),
-            cost: 3000,
-            left_id: 1,
-            right_id: 1,
-            symbol: false,
-        }],
-    )])
-}
-
-fn conn(num_ids: u16) -> ConnectionMatrix {
-    let n = usize::from(num_ids);
-    ConnectionMatrix::from_text(&format!("{n} {n}\n{}", "0\n".repeat(n * n))).unwrap()
+    TrieDictionary::from_entries([("かき".to_string(), vec![entry_with_id("柿", 3000, 1)])])
 }
 
 #[test]
@@ -322,7 +307,7 @@ fn user_words_pos_id_outside_the_matrix_is_an_error() {
     let err = CompositeDictionary::with_user_words(
         system().with_user_pos_id(POS),
         words,
-        Some(&conn(POS.get())),
+        Some(&zero_conn_with_fw(POS.get(), 0, 0)),
     )
     .err()
     .unwrap();
@@ -338,7 +323,7 @@ fn user_words_take_the_system_pos_id_and_stay_shared() {
     let dict = CompositeDictionary::with_user_words(
         system().with_user_pos_id(POS),
         Arc::clone(&words),
-        Some(&conn(POS.get() + 1)),
+        Some(&zero_conn_with_fw(POS.get() + 1, 0, 0)),
     )
     .unwrap();
     assert!(dict.lookup("しゅうじ").is_empty());

@@ -55,10 +55,6 @@ pub fn compile(
         build_dictionary(source_name, input_dir, id_def, extra_sources),
         "Error: {}"
     );
-    // Only Mozc has the common nouns USER_COST is taken from.
-    if source_name == "mozc" {
-        die!(check_user_cost(&dict), "Error: {}");
-    }
     die!(
         dict.save(Path::new(output_file)),
         "Error writing dictionary: {}"
@@ -74,16 +70,17 @@ pub fn compile(
 type EntryMap = HashMap<String, Vec<DictEntry>>;
 
 /// The dictionary `compile` writes: [`build_entries`] plus the user-word POS
-/// id, resolved against the same id.def.
+/// id, resolved against the same id.def. The entries must bear out
+/// [`USER_COST`] ([`check_user_cost`]).
 fn build_dictionary(
     source_name: &str,
     input_dir: &str,
     id_def: Option<&str>,
     extra_sources: &[(String, String)],
 ) -> Result<TrieDictionary, String> {
+    let pos_id = user_pos_id(&locate_id_def(input_dir, id_def)?)?;
     let entries = build_entries(source_name, input_dir, id_def, extra_sources)?;
-    let id_def_path = locate_id_def(input_dir, id_def)?;
-    let pos_id = user_pos_id(&id_def_path)?;
+    check_user_cost(&entries, pos_id)?;
 
     let reading_count = entries.len();
     let entry_count: usize = entries.values().map(|v| v.len()).sum();
@@ -125,13 +122,13 @@ fn user_pos_id(id_def_path: &Path) -> Result<NonZeroU16, String> {
 /// words' POS on both sides. An error when it is not (a pin bump, or a cheaper
 /// extras row): the constant is a measured value, so it is changed by hand
 /// after measuring the ranking again.
-fn check_user_cost(dict: &TrieDictionary) -> Result<(), String> {
-    let id = dict.user_pos_id().map(NonZeroU16::get);
-    let cheapest = dict
+fn check_user_cost(entries: &EntryMap, pos_id: NonZeroU16) -> Result<(), String> {
+    let id = pos_id.get();
+    let cheapest = entries
         .iter()
-        .flat_map(|(reading, list)| list.into_iter().map(move |e| (reading.clone(), e)))
-        .filter(|(_, e)| !e.symbol && Some(e.left_id) == id && Some(e.right_id) == id)
-        .min_by_key(|(_, e)| e.cost);
+        .flat_map(|(reading, list)| list.iter().map(move |e| (reading, e)))
+        .filter(|(_, e)| !e.symbol && e.left_id == id && e.right_id == id)
+        .min_by_key(|(reading, e)| (e.cost, *reading));
     match cheapest {
         Some((_, e)) if e.cost == USER_COST => Ok(()),
         Some((reading, e)) => Err(format!(
@@ -1391,12 +1388,17 @@ mod tests {
         Some(result)
     }
 
-    /// A mozc source of one row and a synthetic id.def with `tags`, compiled
-    /// as `compile` does.
-    fn compile_with_id_def(name: &str, tags: &[(usize, &str)]) -> Result<TrieDictionary, String> {
+    /// A mozc source of one row (POS `id`, at `USER_COST`) and a synthetic
+    /// id.def with `tags`, compiled as `compile` does.
+    fn compile_with_id_def(
+        name: &str,
+        id: u16,
+        tags: &[(usize, &str)],
+    ) -> Result<TrieDictionary, String> {
         use crate::dict_source::test_support::{scratch, write_id_def};
         let root = scratch(name);
-        fs::write(root.join("dictionary00.txt"), "たなか\t1\t1\t5000\t田中\n").unwrap();
+        let row = format!("ひと\t{id}\t{id}\t{USER_COST}\t人\n");
+        fs::write(root.join("dictionary00.txt"), row).unwrap();
         write_id_def(&root, 10, tags);
         let dict = build_dictionary("mozc", &root.to_string_lossy(), None, &[]);
         fs::remove_dir_all(&root).ok();
@@ -1406,15 +1408,18 @@ mod tests {
     #[test]
     fn compiled_user_pos_id_follows_the_id_def() {
         for id in [3u16, 7] {
-            let dict = compile_with_id_def("user_pos_follows", &[(usize::from(id), USER_POS_TAG)])
-                .unwrap();
+            let dict =
+                compile_with_id_def("user_pos_follows", id, &[(usize::from(id), USER_POS_TAG)])
+                    .unwrap();
             assert_eq!(dict.user_pos_id().map(NonZeroU16::get), Some(id));
         }
     }
 
     #[test]
     fn compile_without_the_user_pos_tag_fails() {
-        let err = compile_with_id_def("user_pos_missing", &[]).err().unwrap();
+        let err = compile_with_id_def("user_pos_missing", 3, &[])
+            .err()
+            .unwrap();
         assert!(
             err.contains(USER_POS_TAG) && err.contains("user dictionary"),
             "{err}"
@@ -1440,8 +1445,8 @@ mod tests {
             ];
             list.extend(cheapest.map(|c| entry(c, ID, ID, false)));
             check_user_cost(
-                &TrieDictionary::from_entries([("ご".to_string(), list)])
-                    .with_user_pos_id(NonZeroU16::new(ID).unwrap()),
+                &EntryMap::from([("ご".to_string(), list)]),
+                NonZeroU16::new(ID).unwrap(),
             )
         };
         assert_eq!(check(Some(USER_COST)), Ok(()));
