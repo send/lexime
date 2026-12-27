@@ -221,6 +221,25 @@ what a generic reviewer misses:
   uniquely-named tmp would break the marker-plus-orphan pair below, and
   anything able to write in that directory can overwrite the destination
   outright with no window to hit;
+  the same single resolution (`regular_only`) covers every other write that
+  opens a family file by name: the WAL's append and truncate, the tail repair,
+  the commit log's append, its wipe (`remove_name`) and the wipe's truncate
+  fallback. The v1 backup goes through `write_atomic` instead of `fs::copy`:
+  `copy` follows a link at the destination, and on macOS it carries the
+  source's mtime over, so a 90-day-old v1 checkpoint made a backup
+  `gc_v1_backup` then judged expired; the flush matters because the v1
+  original is replaced right after. Settled: a link is never followed, its target is left
+  alone, and the caller gets an `Err` naming the file (the commit-log wipe
+  unlinks the link and still reports that the target was not removed). Two
+  costs are accepted with it: a refused commit-log *append* is log-only, so
+  diagnostics stop without a user-visible sign until the next clear, and a WAL
+  that stays a link stays frozen, so each commit is persisted by a full
+  background checkpoint (coalesced, never a retry loop). A WAL
+  that is not a regular file is **not** re-created automatically; revisit when
+  (a) a real instance turns up, or (b) a design that diverts non-regular files
+  at startup into quarantine is taken up (#441). Startup *reads* of the
+  checkpoint and WAL are out of scope (#441): refusing alone would break
+  SPEC's "startup succeeds in any file state";
   promotion of an `Unflushed{seq}` witness to `Lost` is **mandatory, not an
   optimization** — a seq is a position within one WAL file, not an epoch, and
   the witness test `seq > applied_seq` is an *inequality over a high water
