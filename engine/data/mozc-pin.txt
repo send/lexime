@@ -53,8 +53,11 @@
 #            line into a `name` line). NOT enforced by CI, by hand like (a)
 #            and (g): the unit-names vote counts in its section comment, and
 #            the c_ref values quoted in the row comments of units.tsv.
+#        (l) USER_COST in lex-core/src/user_dict/mod.rs, the cheapest
+#            名詞,一般 entry. `dictool compile` fails when it is off; set the
+#            new minimum and measure the ranking of user words again (#407).
 #      T9 only checks that the TSV and the tables agree, so skipping this
-#      step does not fail CI (except the part of (k) named above).
+#      step does not fail CI (except (l) and the part of (k) named above).
 #
 # Read by scripts/mozc-pin.sh for both consumers: `mise run fetch-dict-mozc`
 # and the CI accuracy job's snapshot cache key.

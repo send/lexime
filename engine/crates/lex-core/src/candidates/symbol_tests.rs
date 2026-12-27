@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::converter::{build_lattice, joined_surface, ConversionContext};
 use crate::dict::{CompositeDictionary, DictEntry, Dictionary, TrieDictionary};
 use crate::settings::settings;
-use crate::user_dict::UserDictionary;
+use crate::user_dict::{UserDictionary, USER_COST};
 use crate::user_history::{now_epoch, UserHistory};
 
 use super::{generate_candidates, generate_candidates_priced, untrained_symbol};
@@ -258,7 +258,7 @@ fn lookup_lists_words_then_symbols() {
 }
 
 /// (Guard of existing behaviour) a user_dict word equal to a symbol
-/// row wins (user cost −1 < row index 0) — one ※ in `lookup`, the user's;
+/// row wins (a word comes before a symbol, whatever the costs) — one ※ in `lookup`, the user's;
 /// the lattice has its node; the list has it as a word (a path's surface).
 #[test]
 fn user_dict_word_wins_over_equal_symbol() {
@@ -276,7 +276,7 @@ fn user_dict_word_wins_over_equal_symbol() {
         .filter(|e| e.surface == "※")
         .collect();
     assert_eq!(komes.len(), 1);
-    assert_eq!((komes[0].cost, komes[0].symbol), (-1, false));
+    assert_eq!((komes[0].cost, komes[0].symbol), (USER_COST, false));
 
     let lattice = build_lattice(&dict, "こめじるし");
     assert!(

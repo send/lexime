@@ -44,8 +44,9 @@ impl CompositeDictionary {
     }
 }
 
-/// Keep the cheapest entry per `key`, then order by
-/// [`DictEntry::lookup_order`] (words by cost, then symbols). Stable: entries of
+/// Keep the first entry per `key` in [`DictEntry::lookup_order`] (words by
+/// cost, then symbols: a word beats an equal symbol, whose cost is a row index
+/// and not comparable), and order by it. Stable: entries of
 /// equal cost keep first-seen order (layer order, then each layer's own
 /// order), so the lattice — and every equal-cost tie decided by node order —
 /// is the same on every lookup.
@@ -59,7 +60,7 @@ fn dedup_cheapest<K: std::hash::Hash + Eq>(
         match index.entry(key(&e)) {
             std::collections::hash_map::Entry::Occupied(slot) => {
                 let existing = &mut result[*slot.get()];
-                if e.cost < existing.cost {
+                if e.lookup_order() < existing.lookup_order() {
                     *existing = e;
                 }
             }

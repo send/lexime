@@ -39,10 +39,14 @@ const QUARANTINE_KEEP: usize = 3;
 /// id.def tag of the POS every user word has. `dictool compile` resolves it to
 /// an id and stores it in the system dictionary.
 pub const USER_POS_TAG: &str = "名詞,一般,*,*,*,*,*";
-/// Word cost lower than any system entry's. It does not guarantee the top
-/// candidate: ranking is over the whole path, including connection costs and
-/// surface pricing.
-const USER_COST: i16 = -1;
+/// Word cost of every user word: the cheapest [`USER_POS_TAG`] entry of the
+/// pinned Mozc (ひと / 人), so a user word is as strong as the strongest common
+/// noun, and registering a word the dictionary already has under that POS never
+/// makes it weaker. It does not guarantee the top candidate: ranking is over
+/// the whole path, including connection costs and surface pricing. A cheaper
+/// value wins little more and intrudes into more unrelated readings (#407).
+/// `dictool compile` fails when this is no longer the minimum.
+pub const USER_COST: i16 = 2589;
 
 fn make_entry(surface: &str, pos_id: NonZeroU16) -> DictEntry {
     DictEntry {

@@ -544,7 +544,7 @@ Tombstone の WAL 耐久化が失敗した場合（`Io` / `SyncFailed`）は、�
 
 - **データ構造**: `RwLock<HashMap<String, Vec<String>>>`（reading → 表記の列）。POS と cost は持たない
 - **POS ID**: 名詞,一般。重ねるシステム辞書のヘッダの id（同じ id.def 由来）を使う。辞書に無いか接続行列の範囲外なら重ねるのはエラー（アプリはシステム辞書だけで変換を続ける）
-- **cost**: -1。単語 cost はどのシステム語よりも低いが、順位は接続コストと表記の価格を含む経路全体で決まるので、1 位は保証しない
+- **cost**: 2589。最も安い普通名詞（pin の Mozc の 名詞,一般 の最小値）と同じ強さ。順位は接続コストと表記の価格を含む経路全体で決まるので、1 位は保証しない。辞書の最小値とずれたら `dictool compile` がエラーにする
 - **形式**: LXUW（マジック `LXUW` + version 1 + bincode）。LXUD と共有する persistence primitive で耐久アトミック書き込み（tmp + `sync_all` + rename + 親 dir fsync（best-effort・log-only））。読み込みは alloc 上限（`with_limit`）つきで巨大 alloc を防ぐ。フォーマットは CRC なし・単一ファイル・WAL なしのまま（数十エントリ・明示 `save` 駆動のため最小ハードニングに留める、design §9）
 - **場所**: `~/Library/Application Support/Lexime/user_dict.lxuw`
 - **操作**: `register` / `unregister` は write lock、レイヤーの lookup / predict 等は read lock（登録・削除は即座に変換へ反映）

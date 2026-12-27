@@ -8,7 +8,7 @@ use crate::dict_source::{self, pos_map};
 use lex_core::converter::pure_latin;
 use lex_core::dict::connection::ConnectionMatrix;
 use lex_core::dict::{DictEntry, Dictionary, TrieDictionary};
-use lex_core::user_dict::USER_POS_TAG;
+use lex_core::user_dict::{USER_COST, USER_POS_TAG};
 
 macro_rules! die {
     ($result:expr, $($arg:tt)*) => {
@@ -55,6 +55,10 @@ pub fn compile(
         build_dictionary(source_name, input_dir, id_def, extra_sources),
         "Error: {}"
     );
+    // Only Mozc has the common nouns USER_COST is taken from.
+    if source_name == "mozc" {
+        die!(check_user_cost(&dict), "Error: {}");
+    }
     die!(
         dict.save(Path::new(output_file)),
         "Error writing dictionary: {}"
@@ -115,6 +119,29 @@ fn user_pos_id(id_def_path: &Path) -> Result<NonZeroU16, String> {
             id_def_path.display()
         )
     })
+}
+
+/// `USER_COST` is the cheapest cost among the lattice entries with the user
+/// words' POS on both sides. An error when it is not (a pin bump, or a cheaper
+/// extras row): the constant is a measured value, so it is changed by hand
+/// after measuring the ranking again.
+fn check_user_cost(dict: &TrieDictionary) -> Result<(), String> {
+    let id = dict.user_pos_id().map(NonZeroU16::get);
+    let cheapest = dict
+        .iter()
+        .flat_map(|(reading, list)| list.into_iter().map(move |e| (reading.clone(), e)))
+        .filter(|(_, e)| !e.symbol && Some(e.left_id) == id && Some(e.right_id) == id)
+        .min_by_key(|(_, e)| e.cost);
+    match cheapest {
+        Some((_, e)) if e.cost == USER_COST => Ok(()),
+        Some((reading, e)) => Err(format!(
+            "USER_COST is {USER_COST}, but the cheapest '{USER_POS_TAG}' entry is ({reading}, {}) at {} — set USER_COST (lex-core user_dict) to it and measure the ranking of user words again (#407)",
+            e.surface, e.cost
+        )),
+        None => Err(format!(
+            "no '{USER_POS_TAG}' entry to check USER_COST against"
+        )),
+    }
 }
 
 /// Apply the compile-time cost offsets based on morpheme roles to one
@@ -1392,6 +1419,37 @@ mod tests {
             err.contains(USER_POS_TAG) && err.contains("user dictionary"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn user_cost_must_be_the_cheapest_entry_of_its_pos() {
+        const ID: u16 = 5;
+        let entry = |cost, left_id, right_id, symbol| DictEntry {
+            surface: format!("語{cost}"),
+            cost,
+            left_id,
+            right_id,
+            symbol,
+        };
+        let check = |cheapest: Option<i16>| {
+            // Cheaper, but not a word with the user words' POS on both sides.
+            let mut list = vec![
+                entry(1, ID, 6, false),
+                entry(2, 6, ID, false),
+                entry(3, ID, ID, true),
+            ];
+            list.extend(cheapest.map(|c| entry(c, ID, ID, false)));
+            check_user_cost(
+                &TrieDictionary::from_entries([("ご".to_string(), list)])
+                    .with_user_pos_id(NonZeroU16::new(ID).unwrap()),
+            )
+        };
+        assert_eq!(check(Some(USER_COST)), Ok(()));
+        for cost in [USER_COST - 1, USER_COST + 1] {
+            let err = check(Some(cost)).unwrap_err();
+            assert!(err.contains(&format!("語{cost}")), "{err}");
+        }
+        assert!(check(None).is_err());
     }
 
     #[test]
