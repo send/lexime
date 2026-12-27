@@ -70,8 +70,8 @@ pub fn compile(
 type EntryMap = HashMap<String, Vec<DictEntry>>;
 
 /// The dictionary `compile` writes: [`build_entries`] plus the user-word POS
-/// id, resolved against the same id.def. The entries must bear out
-/// [`USER_COST`] ([`check_user_cost`]).
+/// id, resolved against the same id.def. With Mozc among the sources, the
+/// entries must bear out [`USER_COST`] ([`check_user_cost`]).
 fn build_dictionary(
     source_name: &str,
     input_dir: &str,
@@ -80,7 +80,13 @@ fn build_dictionary(
 ) -> Result<TrieDictionary, String> {
     let pos_id = user_pos_id(&locate_id_def(input_dir, id_def)?)?;
     let entries = build_entries(source_name, input_dir, id_def, extra_sources)?;
-    check_user_cost(&entries, pos_id)?;
+    let has_basis = std::iter::once(source_name)
+        .chain(extra_sources.iter().map(|(name, _)| name.as_str()))
+        .filter_map(dict_source::from_name)
+        .any(|source| source.has_user_cost_basis());
+    if has_basis {
+        check_user_cost(&entries, pos_id)?;
+    }
 
     let reading_count = entries.len();
     let entry_count: usize = entries.values().map(|v| v.len()).sum();
@@ -1424,6 +1430,40 @@ mod tests {
             err.contains(USER_POS_TAG) && err.contains("user dictionary"),
             "{err}"
         );
+    }
+
+    /// Without Mozc there is nothing to check USER_COST against: a curated
+    /// source alone still compiles. Mozc as an extra source is checked.
+    #[test]
+    fn user_cost_is_checked_only_with_mozc_among_the_sources() {
+        use crate::dict_source::test_support::{pin_shaped_id_def, scratch};
+        let root = scratch("user_cost_sources");
+        let dir = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for source in ["symbols", "extras"] {
+            fs::create_dir_all(dir(source)).unwrap();
+            dict_source::from_name(source)
+                .unwrap()
+                .fetch(Path::new(&dir(source)))
+                .unwrap();
+        }
+        fs::create_dir_all(dir("mozc")).unwrap();
+        fs::write(
+            root.join("mozc/dictionary00.txt"),
+            "ひと\t1851\t1851\t2000\t人\n",
+        )
+        .unwrap();
+        let id_def = pin_shaped_id_def(&root).to_string_lossy().into_owned();
+        let build = |source: &str, extra: &[(String, String)]| {
+            build_dictionary(source, &dir(source), Some(&id_def), extra).map(|_| ())
+        };
+        let mozc = [("mozc".to_string(), dir("mozc"))];
+        let alone = ["symbols", "extras"].map(|source| build(source, &[]));
+        let checked = [build("mozc", &[]), build("extras", &mozc)];
+        fs::remove_dir_all(&root).ok();
+        assert_eq!(alone, [Ok(()), Ok(())]);
+        for result in checked {
+            assert!(result.unwrap_err().contains("USER_COST"));
+        }
     }
 
     #[test]
