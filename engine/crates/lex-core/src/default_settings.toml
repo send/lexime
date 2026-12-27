@@ -1,7 +1,8 @@
 # Upper bounds: 1000000000 for the numbers in [cost] and [reranker] (except
-# unknown_word_cost, at most 32767) and for boost_per_use / max_boost; 100 for
-# nbest. A larger value loads as the bound, with a warning (`dictool
-# settings-validate` prints it).
+# unknown_word_cost) and for boost_per_use / max_boost; 100 for nbest. A larger
+# value loads as the bound, with a warning (`dictool settings-validate` prints
+# it). unknown_word_cost is 0 to 32767; outside that the whole file is rejected,
+# as it is for any negative number.
 
 [cost]
 segment_penalty = 5000

@@ -954,6 +954,14 @@ max_results = 20
     }
 
     #[test]
+    fn unknown_word_cost_outside_its_type_rejects_the_file() {
+        // Never accepted, so not one of the replaced values.
+        let parse = |v: &str| parse_settings_toml(&default_with(&[("unknown_word_cost", v)]));
+        assert_eq!(parse("32767").unwrap().cost.unknown_word_cost, i16::MAX);
+        assert!(matches!(parse("32768"), Err(SettingsError::Parse(_))));
+    }
+
+    #[test]
     fn snippet_trigger_defaults_with_or_without_the_table() {
         let trigger = "trigger = \"ctrl+shift+/\"\n";
         let table = format!("[snippets]\n{trigger}");

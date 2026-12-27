@@ -568,11 +568,11 @@ Tombstone の WAL 耐久化が失敗した場合（`Io` / `SyncFailed`）は、�
 
 struct のどのフィールドも読まないキー（退役した設定・typo・新しい版のキー）はファイルを reject せず受理して無視し、TOML のキーパス（`section.key`。bare key で書けないキーは引用付き）で WARN を出す（値の型は問わない）。WARN の経路は keymap と同じ `settings_load_warnings`（§キーリマップ）。検出はデシリアライズの 1 か所（`serde_ignored`）で行い、どの深さのキーも struct が読まなかったものとして拾うので、受理するキーの一覧は struct にしか書かれていない。例外は `[snippets.variables.<name>]` の中（internally tagged enum は serde が先に buffer するため見えない）で、そこの余分なキーは WARN なしで無視される。
 
-形は正しいがエンジンが使えない数値もファイルを reject せず、使える値に置き換えて同じ経路で WARN を出す（ファイルは書き換えない）。上限を超えた値は上限に、NaN は既定値になる。置き換えは `parse_settings_toml` の 1 か所（`replace_unusable_values`）で行う。負の値と、正の値が要る項目の 0 は従来どおりファイル全体を reject する。
+形は正しいがエンジンが使えない数値もファイルを reject せず、使える値に置き換えて同じ経路で WARN を出す（ファイルは書き換えない）。上限を超えた値は上限に、NaN は既定値になる。置き換えは `parse_settings_toml` の 1 か所（`replace_unusable_values`）で行う。負の値、正の値が要る項目の 0、型に収まらない値（`unknown_word_cost` は i16 なので 32767 超）は従来どおりファイル全体を reject する。
 
 | 対象 | 上限 | 理由 |
 |---|---|---|
-| `[cost]` の penalty / bonus、`[reranker]` の全項目、`boost_per_use`、`max_boost` | 10^9（`MAX_COST_KNOB`） | i64 のコスト計算が桁あふれしない |
+| `[cost]` の `unknown_word_cost` 以外、`[reranker]` の全項目、`boost_per_use`、`max_boost` | 10^9（`MAX_COST_KNOB`） | i64 のコスト計算が桁あふれしない |
 | `nbest` | 100（`MAX_NBEST`） | N-best 探索が hot path を止めない |
 
 `half_life_hours` は NaN だけが対象で、`inf` は「減衰なし」として有効。`max_results` / `max_unigrams` / `max_bigrams` / `max_cost_gap` は大きくても害が無いので上限を持たない。
