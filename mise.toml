@@ -401,7 +401,7 @@ depends = ["uniffi-gen"]
 # precise about what that leaves uncovered: `test-swift` links the engine
 # archive in this same job, so the FFI surface is exercised for real (every
 # generated call runs the uniffi checksum assertions on first use), but it
-# links only the nine Sources files the tests drive. A link-only defect
+# links only the ten Sources files the tests drive. A link-only defect
 # confined to the other thirteen — a duplicate `@_cdecl`, a framework only
 # those files import — is caught by no CI job. `-O`-only failures likewise:
 # `build` compiles at `-O`, this gate at `-Onone`, because `-O` measured

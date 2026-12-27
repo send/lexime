@@ -149,6 +149,7 @@ UniFFI proc-macro で Swift バインディングを自動生成。`generated/le
 | `romaji_load_warnings()` | 読み込んだ romaji.toml のうち読まれなかったキー（`settings_load_warnings` と同じ形。読み込みに成功した後にだけ呼ぶ） |
 | `romaji_default_config()` | 埋め込みデフォルトローマ字 TOML 取得 |
 | `settings_load_config(path)` | カスタム設定読み込み |
+| `settings_load_warnings()` | 読み込んだ settings.toml のうち書かれたとおりには効かない項目（読み込みに成功した後にだけ呼ぶ） |
 | `settings_default_config()` | 埋め込みデフォルト設定 TOML 取得 |
 | `keymap_get(key_code, has_shift)` | キーリマップ照合（`Option<String>`） |
 | `trace_init(log_dir)` | 構造化ログ初期化 |
