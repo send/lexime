@@ -23,7 +23,7 @@ fn custom_configs_take_effect_in_startup_order() {
         Err(SettingsError::AlreadyInitialized)
     ));
 
-    let romaji = "[mappings]\na = \"い\"\n";
+    let romaji = "stray = 1\n[mappings]\na = \"い\"\n";
     assert!(matches!(
         RomajiTrie::init_custom("[mappings]\n".into()),
         Err(RomajiConfigError::Empty)
@@ -33,6 +33,9 @@ fn custom_configs_take_effect_in_startup_order() {
         RomajiTrie::global().lookup("a"),
         TrieLookupResult::Exact("い".into())
     );
+    let warnings = RomajiTrie::global().load_warnings();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].starts_with("stray "), "{warnings:?}");
     assert!(matches!(
         RomajiTrie::init_custom(romaji.into()),
         Err(RomajiConfigError::AlreadyInitialized)

@@ -8,7 +8,7 @@ mod convert;
 mod table;
 mod trie;
 
-pub use config::{parse_romaji_toml, RomajiConfigError};
+pub use config::{parse_romaji_toml, RomajiConfig, RomajiConfigError};
 pub use convert::{convert_romaji, RomajiConvertResult};
 pub use trie::{RomajiTrie, TrieLookupResult};
 

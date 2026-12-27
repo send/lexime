@@ -43,6 +43,7 @@ Lexime は macOS 向けの軽量・高速な日本語予測入力システム。
 |---|---|
 | `main.swift` | エントリポイント。AppContext 初期化、IMKServer 起動 |
 | `AppContext.swift` | シングルトン: 辞書・接続行列・学習データ・ユーザー辞書の読み込み、LexEngine 管理 |
+| `CustomConfig.swift` | settings.toml / romaji.toml の起動時の読み込みと、失敗・警告の報告 |
 | `LeximeInputController.swift` | IMKInputController サブクラス。LexSession 保持、ポールタイマー管理、イベント実行、設定メニュー |
 | `MarkedTextManager.swift` | インライン表示（未確定文字列、点線下線） |
 | `CandidateManager.swift` | 候補リスト状態管理（surfaces, selectedIndex, generation counter） |
@@ -145,8 +146,10 @@ UniFFI proc-macro で Swift バインディングを自動生成。`generated/le
 | `romaji_lookup(romaji)` | ローマ字 Trie 照合（None / Prefix / Exact / ExactAndPrefix） |
 | `romaji_convert(kana, pending, force)` | ローマ字→かな変換 |
 | `romaji_load_config(path)` | カスタムローマ字設定読み込み |
+| `romaji_load_warnings()` | 読み込んだ romaji.toml のうち読まれなかったキー（`settings_load_warnings` と同じ形。読み込みに成功した後にだけ呼ぶ） |
 | `romaji_default_config()` | 埋め込みデフォルトローマ字 TOML 取得 |
 | `settings_load_config(path)` | カスタム設定読み込み |
+| `settings_load_warnings()` | 読み込んだ settings.toml のうち書かれたとおりには効かない項目（読み込みに成功した後にだけ呼ぶ） |
 | `settings_default_config()` | 埋め込みデフォルト設定 TOML 取得 |
 | `keymap_get(key_code, has_shift)` | キーリマップ照合（`Option<String>`） |
 | `trace_init(log_dir)` | 構造化ログ初期化 |
@@ -566,7 +569,7 @@ Tombstone の WAL 耐久化が失敗した場合（`Io` / `SyncFailed`）は、�
 | `[snippets]` | trigger（スニペットモードのトリガーキー。省略時は表ごと省いた時も既定の `ctrl+shift+/`、空文字で無効）, variables（`$name` 展開用のユーザー定義変数） |
 | `[keymap]` | key_code = ["normal", "shifted"]（オプショナル、デフォルト: 10→]/}, 93→\\/\|） |
 
-struct のどのフィールドも読まないキー（退役した設定・typo・新しい版のキー）はファイルを reject せず受理して無視し、TOML のキーパス（`section.key`。bare key で書けないキーは引用付き）で WARN を出す（値の型は問わない）。WARN の経路は keymap と同じ `settings_load_warnings`（§キーリマップ）。検出はデシリアライズの 1 か所（`serde_ignored`）で行い、どの深さのキーも struct が読まなかったものとして拾うので、受理するキーの一覧は struct にしか書かれていない。例外は `[snippets.variables.<name>]` の中（internally tagged enum は serde が先に buffer するため見えない）で、そこの余分なキーは WARN なしで無視される。
+struct のどのフィールドも読まないキー（退役した設定・typo・新しい版のキー）はファイルを reject せず受理して無視し、TOML のキーパス（`section.key`。bare key で書けないキーは引用付き）で WARN を出す（値の型は問わない）。WARN の経路は keymap と同じ `settings_load_warnings`（§キーリマップ）。検出はデシリアライズの 1 か所（`config_toml::parse` の `serde_ignored`。romaji.toml と共通）で行い、どの深さのキーも struct が読まなかったものとして拾うので、受理するキーの一覧は struct にしか書かれていない。例外は `[snippets.variables.<name>]` の中（internally tagged enum は serde が先に buffer するため見えない）で、そこの余分なキーは WARN なしで無視される。
 
 形は正しいがエンジンが使えない数値もファイルを reject せず、使える値に置き換えて同じ経路で WARN を出す（ファイルは書き換えない）。上限を超えた値は上限に、NaN は既定値になる。置き換えは `parse_settings_toml` の 1 か所（`replace_unusable_values`）で行う。負の値、正の値が要る項目の 0、型に収まらない値（`unknown_word_cost` は i16 なので 32767 超）は従来どおりファイル全体を reject する。
 
@@ -584,6 +587,10 @@ struct のどのフィールドも読まないキー（退役した設定・typo
 ### romaji.toml
 
 `default_romaji.toml`（306 エントリ、`include_str!`）+ OnceLock パターン。カスタム: `~/Library/Application Support/Lexime/romaji.toml`（完全置換、マージなし）。
+
+`[mappings]` の外にあって読まれないキー（typo など）は、settings.toml と同じくファイルを reject せず、キーパス付きの WARN を出す（`romaji_load_warnings`、`dictool romaji-validate`。検出は settings と共通の `config_toml::parse`）。`[mappings]` の中のキーはすべて利用者のデータとして読むので対象外。
+
+読み込めなかった settings.toml / romaji.toml は、それぞれ組み込みの既定で動作を続け、入力メニューに 1 行ずつ出す（詳細は NSLog）。両方とも `CustomConfig`（Swift）の 1 つの経路で読む。
 
 `mise run romaji-export` でデフォルトをエクスポート。`dictool romaji-validate` で検証。
 

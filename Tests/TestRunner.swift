@@ -40,6 +40,7 @@ struct TestMain {
         testInputSourceReverter()
         testSessionCoordinator()
         testDegradedStatus()
+        testCustomConfig()
         testHistoryDurabilityFFI()
 
         print("\nResults: \(testsPassed) passed, \(testsFailed) failed")

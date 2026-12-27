@@ -536,15 +536,17 @@ what a generic reviewer misses:
   are in SPEC.md § キーリマップ and § settings.toml. Findings proposing to reject on
   an empty, too large or NaN value, or to log the drop instead of returning it,
   re-litigate this — do not raise them.
-- **Unread settings keys warn, not reject (settled)**: a key in settings.toml
-  that no field reads (a retired setting, a typo, a key from a newer version) is
-  accepted and reported through the same `settings_load_warnings` list, found by
-  `serde_ignored` at the one deserialize call (SPEC.md § settings.toml). Same
+- **Unread config keys warn, not reject (settled)**: a key in settings.toml or
+  romaji.toml that no field reads (a retired setting, a typo, a key from a newer
+  version) is accepted and reported (`settings_load_warnings`,
+  `romaji_load_warnings`), found by `serde_ignored` in the one parse both files
+  share, `config_toml::parse` (SPEC.md § settings.toml, § romaji.toml). Same
   reason as above: `init_custom` is all-or-nothing, and settings keys do get
   retired, so `deny_unknown_fields` would revert every custom value on upgrade.
   The corpus files use `deny_unknown_fields` on purpose (a misspelled corpus
-  key must fail); that is not a precedent for settings.toml. Known gap: keys
-  inside a `[snippets.variables.<name>]` entry are not reported.
+  key must fail); that is not a precedent for the config files. The keys inside
+  romaji.toml's `[mappings]` are the user's data and never reported. Known gap:
+  keys inside a `[snippets.variables.<name>]` entry are not reported.
 - **記号は lattice の外 (settled)**: 記号 (lexime 同梱 symbols ソース) は
   lattice の外。読み全体の候補として、Mozc の SymbolRewriter と同じ位置規則
   (既定位置 3、1 文字漢字・かなを飛ばす、履歴候補ぶんは履歴の段が担う) を
