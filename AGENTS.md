@@ -530,12 +530,12 @@ what a generic reviewer misses:
   *malformed* entry — unparseable key_code, wrong arity — is a different case
   and still rejects the file, as do the values that were never accepted:
   negative, zero where a positive value is required, or too large for the
-  field's type (`unknown_word_cost` is an i16). Every drop or replacement is reported, over the FFI, because
-  engine `tracing` does not reach the shipped build (`settings_load_warnings`,
-  `LexSnippetStore::unusable_keys`); the rules are in SPEC.md § キーリマップ and
-  § settings.toml. Findings proposing to reject on an empty, too large or NaN
-  value, or to log the drop instead of returning it, re-litigate this — do not
-  raise them.
+  field's type (`unknown_word_cost` is an i16). Every drop or replacement is
+  reported, over the FFI, because engine `tracing` does not reach the shipped
+  build (`settings_load_warnings`, `LexSnippetStore::unusable_keys`); the rules
+  are in SPEC.md § キーリマップ and § settings.toml. Findings proposing to reject on
+  an empty, too large or NaN value, or to log the drop instead of returning it,
+  re-litigate this — do not raise them.
 - **Unread settings keys warn, not reject (settled)**: a key in settings.toml
   that no field reads (a retired setting, a typo, a key from a newer version) is
   accepted and reported through the same `settings_load_warnings` list, found by
