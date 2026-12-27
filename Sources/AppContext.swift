@@ -97,10 +97,11 @@ final class AppContext {
             do {
                 try settingsLoadConfig(path: settingsPath)
                 NSLog("Lexime: Custom settings loaded from %@", settingsPath)
-                // Entries the loader kept but will not act on (the kinds are on
-                // `settingsLoadWarnings`). The load succeeded, so without this
-                // the setting just quietly does nothing with no explanation
-                // anywhere. Same treatment
+                // Entries the loader kept but will not act on as written (the
+                // kinds are on the engine's `Settings::load_warnings`). The load
+                // succeeded, so without this the setting quietly does nothing,
+                // or not what the file says, with no explanation anywhere. Same
+                // treatment
                 // `ConfigStore.reloadSnippets` gives an unusable snippet body.
                 let loadWarnings = settingsLoadWarnings()
                 for warning in loadWarnings {

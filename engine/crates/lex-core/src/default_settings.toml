@@ -1,3 +1,9 @@
+# Upper bounds: 1000000000 for the numbers in [cost] and [reranker] (except
+# unknown_word_cost) and for boost_per_use / max_boost; 100 for nbest. A larger
+# value loads as the bound, with a warning (`dictool settings-validate` prints
+# it). unknown_word_cost is 0 to 32767; outside that the whole file is rejected,
+# as it is for any negative number.
+
 [cost]
 segment_penalty = 5000
 mixed_script_bonus = 3000
@@ -26,6 +32,7 @@ single_char_kanji_penalty = 0
 [history]
 boost_per_use = 3000
 max_boost = 15000
+# inf: learned boosts never decay.
 half_life_hours = 168.0
 max_unigrams = 10000
 max_bigrams = 10000

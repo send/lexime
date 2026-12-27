@@ -34,8 +34,8 @@ pub fn settings_validate(file: &str) {
         "OK: cost.segment_penalty={}, candidates.nbest={}, candidates.max_results={}",
         s.cost.segment_penalty, s.candidates.nbest, s.candidates.max_results
     );
-    // Entries the loader keeps but will not act on. Not errors — the file is
-    // still valid — but the user gets no other signal that they do nothing.
+    // Entries the loader keeps but will not act on as written. Not errors — the
+    // file is still valid — but the user gets no other signal.
     for warning in s.load_warnings() {
         println!("WARN: {warning}");
     }
