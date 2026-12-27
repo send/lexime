@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for scripts/read-pin.sh and its three wrappers (mozc-pin.sh,
-# lint-toolchain.sh, mise-version.sh), that scripts/jactionlint-pin.txt parses
+# Tests for scripts/read-pin.sh and its four wrappers (mozc-pin.sh,
+# lint-toolchain.sh, mise-version.sh, msrv-toolchain.sh), that scripts/jactionlint-pin.txt parses
 # (the pin scripts/jactionlint.sh reads) and that script cleans up after its
 # download, and checks that every mise install is
 # held to the pin (min_version's placement, claude.yml's inline version, the
@@ -132,6 +132,20 @@ printf 'v1.98.1\n' >"$tmp/tc-v-prefix"
 for f in tc-commented tc-two-part tc-v-prefix; do
   expect_refusal "toolchain: $f" "read-pin: no X.Y.Z line in $tmp/$f" \
     bash scripts/lint-toolchain.sh "$tmp/$f"
+done
+
+# --- msrv-toolchain.sh ------------------------------------------------------
+
+current=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' engine/Cargo.toml)
+expect_value "msrv: current" "$current.0" bash scripts/msrv-toolchain.sh
+
+# A member's inherited key is not the declaration, and a patch version would
+# come out as X.Y.Z.0.
+printf 'rust-version.workspace = true\n' >"$tmp/msrv-inherited"
+printf 'rust-version = "1.88.1"\n' >"$tmp/msrv-patch"
+for f in msrv-inherited msrv-patch; do
+  expect_refusal "msrv: $f" "read-pin: no rust-version = \"X.Y\" line in $tmp/$f" \
+    bash scripts/msrv-toolchain.sh "$tmp/$f"
 done
 
 # --- read-pin.sh: an alternation is anchored as a whole ----------------------

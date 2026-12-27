@@ -25,6 +25,9 @@ engine/data/*
 # Local model files (the neural experiment, since removed, downloaded here)
 /data/
 
+# Python
+__pycache__/
+
 # macOS
 .DS_Store
 *.swp

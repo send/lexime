@@ -715,7 +715,7 @@ macOS で動作する最小限の IME を構築。
 | `dict-clean` | コンパイル済み辞書の削除（次回ビルドで再コンパイル） |
 | `conn` | 接続行列のコンパイル |
 | `test-swift` | Swift UniFFI ラウンドトリップテスト |
-| `test-read-pin` | pin 読み取り (`scripts/read-pin.sh` + ラッパー 3 本) のテスト + mise の全インストールが pin に従うかの検査 + `scripts/jactionlint.sh` の pin と後始末のテスト |
+| `test-read-pin` | pin 読み取り (`scripts/read-pin.sh` + ラッパー 4 本) のテスト + mise の全インストールが pin に従うかの検査 + `scripts/jactionlint.sh` の pin と後始末のテスト |
 | `test-task-screen` | `scripts/check-task-screen.py` とそのテスト。mise 自身のタスクグラフ（`mise tasks ls --json`、file task 含む）で、build しないと明記された task 以外がすべて `screen` に依存すること、`task.skip` / `task.skip_depends` で screen が飛ばされないこと、`screen` task 自体の定義が変わっていないこと（`sources` / `outputs` / `env` 等なし）、repo の mise 設定が cargo backend の tool（`cargo install` で Cargo.lock 外の crate をビルドする）を使わないこと、claude.yml の bot の `--allowedTools` が screen 済み task の完全一致 `mise run` と読み取り専用の `gh pr view/diff/checks` だけのカンマ区切りであり、permission mode が `acceptEdits`（一覧に無いコマンドを拒否する）であることを検査。claude.yml の他の部分（別 step・action の他 input・env の置き場所）と repo 内の他の Claude Code 設定は読まない（行単位の読み取りは未知の書き方で fail-open するため。レビュー対象）。守るのは「screen なしで task・ルール・tool を足す」通常の編集の漏れで、screen を回避するための編集（Tera・env 上書き・`scripts/screen.sh` 自体の変更等）ではない |
 | `test-check-ghsa` | GHSA 検査 (`scripts/check-ghsa.py`) のテスト。ネットワーク・cargo・gh なしで、実 API の形の fixture (status / ヘッダ / 本体 / 例外) を urllib の opener の層に差し込み、ヘッダ組み立て・ホスト検査・リトライ・4xx 打ち切り・Link 追跡は本番コードのまま検証する。GHSA のみ検出 (reviewed / malware) / RustSec 参照・withdrawn の除外 / ignore の字句解析 (文字列・コメント内の id を拾わない) / 未使用 ignore の warning / 複数 crate の帰属 (除外分は照会しない・ペアごとに 1 回) / 429・5xx・IncompleteRead のリトライ / 404 打ち切り / 他ホストの Link 拒否 / Authorization が unredirected で付くこと / レート制限の文言 / 応答不正で fail / ページングとチャンク分割 |
 | `test-check-sources` | screen の source 検査 (`scripts/check-sources.sh`) のテスト。実 cargo ツリー (file:// の git 依存) で、Cargo.lock のキーをインデント・クォートしても git 依存が拒否され、repo 内 cargo config が `include` 経由も含め拒否されるか + quarantine の allowlist 検査 (`scripts/check-quarantine.sh`) のテスト（cargo / curl は stub。一致しない行・読めない行を拒否するか） |
@@ -724,7 +724,8 @@ macOS で動作する最小限の IME を構築。
 | `test` | screen + lint + `cargo test --workspace --all-features --locked` |
 | `lint` | screen の後に `cargo fmt --check` + `cargo clippy`（`engine/lint-toolchain.txt` で固定した toolchain。フラグは mise.toml の定義が唯一。CI の lint job と @claude bot もこの task を実行する） |
 | `fmt` | screen の後に engine を整形（lint の `--check` と同じ固定 toolchain の rustfmt） |
-| `audit` | screen の後に、GHSA 検査（ビルドしないので先頭: malware 版をこの task 自身の `cargo check` より前に検出する。ビルドの防止は screen の責務）→ `--locked` 検証 + cargo-deny（脆弱性・ライセンス）→ cargo-vet + cargo-machete（未使用 deps）。GHSA 検査の中身（`scripts/check-ghsa.py`: cargo-deny は RustSec しか見ないので、GitHub Advisory API に Cargo.lock の全 crate@version を `type=reviewed` と `type=malware` の 2 種で照会し (unreviewed は対象外)、RustSec を参照しない GHSA だけを fail にする。RustSec 参照の判定は `rustsec.org/advisories/RUSTSEC-` か advisory-db 配下の `RUSTSEC-yyyy-nnnn` のみ。withdrawn と RustSec 参照ありは対象外。承認は `engine/deny.toml` の `[advisories] ignore` に GHSA id を置く (手パースの字句解析: 配列要素か `id =` の値だけを拾い、読み漏らしは厳しい側 = fail に倒れる。どの advisory にも当たらない ignore は warning で exit code は変えない)。複数 crate を名指しする advisory は、fail にする分だけ crate@version 単独で再照会して帰属を決める。token は `GITHUB_TOKEN` → `GH_TOKEN` → ローカルのみ `gh auth token` で、api.github.com にだけ unredirected で送る。403/429 で `X-RateLimit-Remaining: 0` なら「レート制限」と匿名かどうかを出して fail。照会に失敗したら fail）。CI の audit job もこの task を実行する |
+| `audit` | screen の後に、GHSA 検査（ビルドしないので先頭: malware 版をこの task 自身の `cargo check` より前に検出する。ビルドの防止は screen の責務）→ `--locked` 検証 + cargo-deny（脆弱性・ライセンス。`--workspace` で lex-cli も対象）→ cargo-vet + cargo-machete（未使用 deps）。GHSA 検査の中身（`scripts/check-ghsa.py`: cargo-deny は RustSec しか見ないので、GitHub Advisory API に Cargo.lock の全 crate@version を `type=reviewed` と `type=malware` の 2 種で照会し (unreviewed は対象外)、RustSec を参照しない GHSA だけを fail にする。RustSec 参照の判定は `rustsec.org/advisories/RUSTSEC-` か advisory-db 配下の `RUSTSEC-yyyy-nnnn` のみ。withdrawn と RustSec 参照ありは対象外。承認は `engine/deny.toml` の `[advisories] ignore` に GHSA id を置く (手パースの字句解析: 配列要素か `id =` の値だけを拾い、読み漏らしは厳しい側 = fail に倒れる。どの advisory にも当たらない ignore は warning で exit code は変えない)。複数 crate を名指しする advisory は、fail にする分だけ crate@version 単独で再照会して帰属を決める。token は `GITHUB_TOKEN` → `GH_TOKEN` → ローカルのみ `gh auth token` で、api.github.com にだけ unredirected で送る。403/429 で `X-RateLimit-Remaining: 0` なら「レート制限」と匿名かどうかを出して fail。照会に失敗したら fail）。CI の audit job もこの task を実行する |
+| `msrv` | screen の後に `cargo check --workspace --locked`（toolchain は `engine/Cargo.toml` の `rust-version`、features は出荷ビルドと同じ `mise.toml` の `SHIP_FEATURES`、targets はデフォルト。CI の msrv job もこの task を実行する） |
 | `log` | ログストリーミング |
 | `trace-log` | トレース JSONL ストリーミング |
 | `icon` | アイコンアセット生成 |
@@ -759,7 +760,7 @@ macOS で動作する最小限の IME を構築。
 | `task-screen` | ubuntu-latest | 常時 | `scripts/check-task-screen-test.sh`（上表の `test-task-screen`。build する全 mise task が `screen` に依存し、bot がそれ以外の build を許されていないこと） |
 | `read-pin` | ubuntu-latest | 常時 | `scripts/read-pin-test.sh`（Mozc SHA が #332 以前の読み取りと同一バイトであること、mise の全インストールが `mise.toml` の `min_version` に従うこと、jactionlint の pin が読めてダウンロード先が残らないこと、claude.yml の sha256 が pin の linux-x64 バイナリのものであることも検査） |
 | `lint` | ubuntu-latest | Rust 変更時 | `mise run lint`（上表の `lint` task） |
-| `msrv` | ubuntu-latest | Rust 変更時 | `cargo check --workspace --locked`（宣言 MSRV。デフォルト features / targets） |
+| `msrv` | ubuntu-latest | Rust 変更時 | `mise run msrv`（上表の `msrv` task。screen を再度通すので全履歴 checkout） |
 | `test-core` | ubuntu-latest | core 変更時 | `cargo test -p lex-core --features trace` |
 | `test-session` | ubuntu-latest | session/core 変更時 | `cargo test -p lex-session --features trace` |
 | `test-engine` | ubuntu-latest | core/session/ffi 変更時 | `cargo test -p lex_engine --features trace` |
@@ -768,9 +769,9 @@ macOS で動作する最小限の IME を構築。
 | `audit` | ubuntu-latest | core 変更時 | `mise run audit`（上表の `audit` task。screen を再度通すので全履歴 checkout） |
 | `swift` | macos-latest | engine または Swift 変更時 | `mise run compile-swift && mise run test-swift`（`uniffi-gen` 経由で screen を再度通すので全履歴 checkout） |
 
-Rust ジョブは `Swatinem/rust-cache@v2` を使い、多くは `shared-key: engine` を共有する（`msrv` は toolchain 固定、`lint` は固定 toolchain の版をキーに含める、`accuracy` は release プロファイルのため専用キー、`screen` は意図的にキャッシュなし）。理由は各ジョブのコメント参照。
+Rust ジョブは `Swatinem/rust-cache@v2` を使い、多くは `shared-key: engine` を共有する（`msrv` と `lint` は使う toolchain の版をキーに含める、`accuracy` は release プロファイルのため専用キー、`screen` は意図的にキャッシュなし）。理由は各ジョブのコメント参照。
 
-mise を使うジョブ（`lint` / `accuracy` / `audit` / `swift` / `read-pin` / `task-screen`、lint-canary の `canary`、audit-canary の `audit`）は `.github/actions/setup-mise` 経由で、`mise.toml` の `min_version` と同じ版の mise を入れる（ローカルではその版が下限）。`claude.yml` を含む 4 ワークフローとも `MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml` で `mise.toml` 以外の mise 設定（task を上書きし得る `.mise.toml` / `mise.local.toml` 等）を読まない。@claude bot（`claude.yml`）は同じ版を sha256 とともにインラインで固定し、版と sha256 は常時走る `read-pin` ジョブが pin と突き合わせる。bump 手順は `mise.toml` の `min_version` のコメント。
+mise を使うジョブ（`lint` / `msrv` / `accuracy` / `audit` / `swift` / `read-pin` / `task-screen`、lint-canary の `canary`、audit-canary の `audit`）は `.github/actions/setup-mise` 経由で、`mise.toml` の `min_version` と同じ版の mise を入れる（ローカルではその版が下限）。`claude.yml` を含む 4 ワークフローとも `MISE_OVERRIDE_CONFIG_FILENAMES=mise.toml` で `mise.toml` 以外の mise 設定（task を上書きし得る `.mise.toml` / `mise.local.toml` 等）を読まない。@claude bot（`claude.yml`）は同じ版を sha256 とともにインラインで固定し、版と sha256 は常時走る `read-pin` ジョブが pin と突き合わせる。bump 手順は `mise.toml` の `min_version` のコメント。
 
 `.github/workflows/lint-canary.yml`（シグナルであって gate ではない。PR / push では走らない）:
 

@@ -14,7 +14,7 @@
 #
 # Only `lint` is pinned. The build and test jobs stay on stable, since they do
 # not run with -D warnings. MSRV has its own pin (`rust-version` in
-# engine/Cargo.toml and the msrv job in .github/workflows/ci.yml).
+# engine/Cargo.toml, checked by `mise run msrv`).
 #
 # When: the weekly lint canary (.github/workflows/lint-canary.yml) runs this
 # gate on floating stable. While stable is ahead of the pin, it keeps an issue
@@ -25,7 +25,7 @@
 #   1. Replace the version below with the new stable X.Y.Z.
 #   2. Run `mise run lint`, and fix whatever the new lints flag in the same PR.
 #   3. If a fix reaches for an API newer than the MSRV, confirm it with
-#      `cargo +<msrv> check --workspace --locked` (see the msrv job).
+#      `mise run msrv`.
 #
 # Format: the first line that is a bare X.Y.Z is the pinned version.
 1.100.1
