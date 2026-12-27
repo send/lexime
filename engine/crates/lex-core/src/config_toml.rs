@@ -11,7 +11,9 @@ use serde::de::DeserializeOwned;
 /// derive skips, at any depth, from this one call: the structs stay the only
 /// statement of what a file accepts, and a table added later is covered without
 /// a list to keep in step. The keys of a map field are its data, all read, so
-/// none is reported.
+/// none is reported. The one blind spot is an internally tagged enum: serde
+/// buffers it before picking the variant, so a stray key inside one is dropped
+/// unreported.
 ///
 /// An unread key never rejects the file: a custom file is taken whole or not
 /// at all, and one such key must not revert the rest of it to the defaults.

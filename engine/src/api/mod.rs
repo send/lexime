@@ -96,8 +96,7 @@ fn keymap_get(key_code: u16, has_shift: bool) -> Option<String> {
 ///
 /// Same crossing as `LexSnippetStore::unusable_keys`, for the same reason —
 /// engine `tracing` output does not reach the shipped build, so a diagnostic
-/// that only logs says nothing to a user. The frontend asks after a successful
-/// load and reports what it gets.
+/// that only logs says nothing to a user. The frontend reports what it gets.
 ///
 /// Ask only after `settings_load_config` succeeded: this reads the settings,
 /// which fixes them to the defaults if no file is in effect yet.

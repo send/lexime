@@ -369,12 +369,8 @@ fn parse_trigger_string(s: &str) -> Option<TriggerKey> {
 /// Parse and validate a settings file. Keys no setting reads are accepted and
 /// reported through [`Settings::load_warnings`], never rejected — except inside
 /// a `[snippets.variables.<name>]` entry, where they are dropped unreported
-/// (see the body).
+/// (`SnippetVariable` is internally tagged; see [`config_toml::parse`]).
 pub fn parse_settings_toml(toml_str: &str) -> Result<Settings, SettingsError> {
-    // The blind spot of the unread-key report is an internally tagged enum:
-    // serde buffers it before picking the variant, so a stray key inside a
-    // `[snippets.variables.<name>]` entry (`SnippetVariable`) is dropped
-    // unreported.
     let (mut s, unread): (Settings, _) =
         config_toml::parse(toml_str).map_err(|e| SettingsError::Parse(e.to_string()))?;
     validate(&s)?;
