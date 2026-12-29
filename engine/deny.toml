@@ -25,26 +25,21 @@ allow = [
     "MPL-2.0",          # uniffi
     "Unlicense",         # memchr
     "Unicode-3.0",
-    "Unicode-DFS-2016",
     "Zlib",
 ]
 confidence-threshold = 0.8
-
-# Workspace crates don't have a license field yet
-[[licenses.clarify]]
-name = "lex-core"
-expression = "MIT"
-license-files = []
-
-[[licenses.clarify]]
-name = "lex-session"
-expression = "MIT"
-license-files = []
-
-[[licenses.clarify]]
-name = "lex_engine"
-expression = "MIT"
-license-files = []
+# When a dependency update fails on "license was not encountered", delete that
+# line from `allow`: nothing in the workspace uses the license any more.
+unused-allowed-license = "deny"
+exceptions = [
+    # The TLS root certificate list, reached only through ureq in lex-cli (the
+    # dictionary download), never shipped. Not in `allow`, so another crate
+    # under this license is a new decision (#382).
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+]
+# Our own crates carry no license field. This skips them because all of them are
+# `publish = false`; a crate without that line needs a license.
+private = { ignore = true }
 
 [bans]
 multiple-versions = "warn"

@@ -34,9 +34,9 @@
 #   4. Run `mise run test`, `mise run test-read-pin` and `mise run
 #      test-task-screen` locally (the last reads mise's own JSON output,
 #      whose shape a release can change); the PR runs every other gate.
-#   5. Confirm in the PR's CI logs that each mise job (lint, accuracy, audit,
-#      swift, read-pin, task-screen) prints the new version under "Check the
-#      installed mise is the pin".
+#   5. Confirm in the PR's CI logs that each mise job (lint, msrv, accuracy,
+#      audit, swift, read-pin, task-screen, lint-workflows) prints the new
+#      version under "Check the installed mise is the pin".
 #
 # Format: exactly `min_version = "YYYY.M.P"` on its own line, with no trailing
 # comment or table form; scripts/mise-version.sh refuses anything else. Keep it
@@ -55,18 +55,23 @@ min_version = "2026.9.11"
 # nothing checks it, so bump all three together.
 [env]
 MACOS_MIN = "13.0"
+# The cargo features of the shipped library. Shared so `msrv` checks the
+# feature set `engine-lib` ships (#381). Read it as `${SHIP_FEATURES:?}`:
+# cargo takes `--features ""` as no features, without a word.
+SHIP_FEATURES = "trace"
 
 [tasks.engine-lib]
 description = "Build universal static library (x86_64 + aarch64)"
 depends = ["screen"]
-sources = ["engine/src/**/*.rs", "engine/crates/**/*.rs", "engine/crates/**/*.toml", "engine/Cargo.toml", "engine/Cargo.lock"]
+# mise.toml for SHIP_FEATURES, as in `build` for MACOS_MIN.
+sources = ["engine/src/**/*.rs", "engine/crates/**/*.rs", "engine/crates/**/*.toml", "engine/Cargo.toml", "engine/Cargo.lock", "mise.toml"]
 outputs = ["build/liblex_engine.a"]
 run = """
 #!/usr/bin/env bash
 set -euo pipefail
 cd engine
-cargo build --release --features trace --target x86_64-apple-darwin
-cargo build --release --features trace --target aarch64-apple-darwin
+cargo build --release --features "${SHIP_FEATURES:?}" --target x86_64-apple-darwin
+cargo build --release --features "${SHIP_FEATURES:?}" --target aarch64-apple-darwin
 cd ..
 mkdir -p build
 lipo -create \
@@ -85,13 +90,14 @@ sources = [
   "engine/crates/**/*.toml",
   "engine/Cargo.toml",
   "engine/Cargo.lock",
+  "mise.toml",
 ]
 outputs = ["generated/lex_engine.swift", "generated/lex_engineFFI.h", "generated/lex_engineFFI.modulemap"]
 run = """
 #!/usr/bin/env bash
 set -euo pipefail
 cd engine
-cargo build --release --features trace,uniffi-cli
+cargo build --release --features "${SHIP_FEATURES:?},uniffi-cli"
 cargo run --release --features uniffi-cli --bin uniffi-bindgen -- generate \
   --library target/release/liblex_engine.dylib \
   --language swift \
@@ -684,6 +690,9 @@ description = "Screen, then the dependency checks (locked check, cargo-deny, GHS
 # `cargo check` runs that crate's build script. That is detection, not
 # prevention: CI's lint and test jobs have already built the lock by then,
 # and keeping a build from running is the screen's job (scripts/screen.sh).
+# cargo deny needs --workspace: without it, it takes only the root package
+# (lex_engine) and what that reaches, so lex-cli's dependencies go unchecked
+# (#382).
 # A run list, not a script, so the log echoes each command and shows which
 # check failed; it stops at the first.
 depends = ["screen"]
@@ -691,10 +700,37 @@ dir = "{{config_root}}/engine"
 run = [
   "python3 -I ../scripts/check-ghsa.py",
   "cargo check --locked",
-  "cargo deny check",
+  "cargo deny --workspace check",
   "cargo vet check",
   "cargo machete",
 ]
+
+[tasks.msrv]
+description = "Screen, then check the workspace with the shipped features on the declared MSRV (CI's msrv job runs this task)"
+depends = ["screen"]
+# A dependency bump or code change that needs a newer Rust than `rust-version`
+# in engine/Cargo.toml fails here even though every other job builds on a newer
+# toolchain. The shipped features add dependencies to the default set and drop
+# none, so one run covers both.
+# Default targets only: do NOT propagate `lint`'s --all-targets here, or
+# criterion / proptest and bench source come under the MSRV constraint and a
+# dev-dep bump turns CI red over code that never ships.
+# `+toolchain` beats a RUSTUP_TOOLCHAIN set in the environment. The probe and
+# install are as in `lint-toolchain`. rustc is printed so the log shows which
+# compiler ran.
+run = """
+#!/usr/bin/env bash
+set -euo pipefail
+tc=$(bash scripts/msrv-toolchain.sh)
+export RUSTUP_AUTO_INSTALL=0
+if ! cargo +"$tc" --version >/dev/null 2>&1; then
+  rustup toolchain install "$tc" --profile minimal
+fi
+rustc=$(rustc +"$tc" --version)
+echo "msrv: $rustc, features ${SHIP_FEATURES:?}"
+cd engine
+cargo +"$tc" check --workspace --locked --features "$SHIP_FEATURES"
+"""
 
 [tasks.test]
 description = "Run the screen, lint and workspace tests"

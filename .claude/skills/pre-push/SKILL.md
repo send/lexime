@@ -25,7 +25,7 @@ mise run fmt   # lint が --check に使うのと同じ固定 rustfmt で整形�
 
 ### Stage 2 — Verify
 
-**順序規則: screen-before-build**。build する mise task はすべて自前で先に screen を通す (mise.toml の `[tasks.screen]` に `depends` で依存。`mise run test-task-screen` が機械検査) ので、下の verify / 条件付き追加の mise task はどの順で回してもよい。screen を通らないのは **mise を経由しない素の cargo** だけ (msrv の `cargo +<toolchain> check`、手打ちの `cargo test -p` 等) — 依存変更 (CI で screen + audit が走る変更) がある場合はそれより**先に** mise task (`mise run test` など) を回す。cargo は依存の build.rs をコンパイル・実行するので、screen が拒否すべき build.rs を先に実行してはならない (CI の `screen` job ゲートと同じ不変条件)。
+**順序規則: screen-before-build**。build する mise task はすべて自前で先に screen を通す (mise.toml の `[tasks.screen]` に `depends` で依存。`mise run test-task-screen` が機械検査) ので、下の verify / 条件付き追加の mise task はどの順で回してもよい。screen を通らないのは **mise を経由しない素の cargo** だけ (手打ちの `cargo test -p` 等) — 依存変更 (CI で screen + audit が走る変更) がある場合はそれより**先に** mise task (`mise run test` など) を回す。cargo は依存の build.rs をコンパイル・実行するので、screen が拒否すべき build.rs を先に実行してはならない (CI の `screen` job ゲートと同じ不変条件)。
 
 ```sh
 mise run test   # = screen → lint (CI と同じ固定 toolchain) → workspace tests。定義は mise.toml の [tasks.test] / [tasks.lint]
@@ -48,7 +48,7 @@ mise run test   # = screen → lint (CI と同じ固定 toolchain) → workspace
 | actions-lock | `gh actions-lock --verify` (network 要。無ければ `--verify-local`)。workflow / composite action の `uses:` を触ったら `gh actions-lock` で `actions.lock` を再生成してから。CI では無条件 job — diff を問わず毎回走らせる |
 | screen (テスト) | `mise run test-check-sources && mise run test-check-ghsa` (CI の screen job で走る source check / quarantine allowlist / GHSA check のテスト。CI では無条件 — diff を問わず毎回走らせる) |
 | audit | `mise run audit` (CI の screen + audit job。`audit` は自前で先に screen を通す。GHSA 照会のためネットワークが要る) |
-| msrv | `cd engine && cargo +<toolchain> check --workspace --locked` (`<toolchain>` は ci.yml の msrv job が指定する toolchain 値をそのまま使う — 正規化・別ソース参照をしない。未導入なら `rustup toolchain install <toolchain>`) |
+| msrv | `mise run msrv` (toolchain は task が `engine/Cargo.toml` の `rust-version` から選び、未導入なら入れる) |
 | CodeQL / Analyze | ローカル等価なし — CI に委ねる |
 
 ### Stage 3 — `/simplify`

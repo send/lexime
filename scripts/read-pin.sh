@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The one reader behind the pins in engine/lint-toolchain.txt,
-# engine/data/mozc-pin.txt and mise.toml (`min_version`). Each has a thin
-# wrapper (lint-toolchain.sh, mozc-pin.sh, mise-version.sh) that owns its file
-# and value pattern.
+# engine/data/mozc-pin.txt, mise.toml (`min_version`) and engine/Cargo.toml
+# (`rust-version`). Each has a thin wrapper (lint-toolchain.sh, mozc-pin.sh,
+# mise-version.sh, msrv-toolchain.sh) that owns its file and value pattern.
 #
 #   read-pin.sh <file> <what> <value-ERE> [<key>]
 #
