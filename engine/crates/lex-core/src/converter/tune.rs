@@ -173,7 +173,6 @@ pub fn grid_search(cases: &[TuneCase], grid: &WeightGrid, top_n: usize) -> TuneR
                     length_variance: lv,
                     te_kanji: te,
                     single_kanji: sk,
-                    ..default_weights.clone()
                 };
                 let pass_count = count_passes(cases, &w);
                 evals.push(TuneEval {
@@ -336,12 +335,6 @@ mod tests {
             result.best.pass_count >= result.default_eval.pass_count,
             "best should be at least as good as default"
         );
-        // The grid varies three weights; the cap stays the one from settings.
-        let max = crate::settings::settings().cost.segment_penalty;
-        assert!(result
-            .top_n
-            .iter()
-            .all(|e| e.weights.length_variance_max == max));
     }
 
     #[test]
@@ -375,7 +368,7 @@ mod tests {
                 features: PathFeatures::default(),
             },
         ];
-        let w = FeatureWeights::from_settings();
+        let w = FeatureWeights::default();
         assert_eq!(top1_surface(&candidates, &w), "B");
     }
 

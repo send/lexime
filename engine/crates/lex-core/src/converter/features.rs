@@ -10,13 +10,30 @@ use crate::unicode::is_kanji;
 use super::cost::segment_script;
 use super::viterbi::{RichSegment, ScoredPath};
 
+/// The longest reading, in characters, the length variance tells apart: a
+/// longer content word counts as this long. Without it the term grows with the
+/// square of a word's length, and past 7 it alone could exceed the default
+/// cost-gap admission window (8000), so a path keeping a long dictionary word
+/// whole dropped off the list (#410).
+///
+/// 7 is the largest length that keeps the term inside the window: counted
+/// lengths are then 2 to 7, a variance of at most 6.25 however many words, 6250
+/// at the shipped weight (a test pins the relation). 6 did as well on the long
+/// words and moved more of the everyday input.
+///
+/// The lengths are clamped, not the term: under a capped term every path with
+/// a long word costs the cap, and the term no longer holds back a short
+/// mis-segmentation elsewhere on the path (発表した → 発表下).
+const LENGTH_VARIANCE_MAX_CHARS: i64 = 7;
+
 /// Raw features extracted from a single conversion path.
 /// All values are in "raw" units — weights convert them to cost adjustments.
 #[derive(Debug, Clone, Default)]
 pub struct PathFeatures {
     /// Length variance of content-word segments (integer-scaled).
     /// Computed as N × Σlen² - (Σlen)², where N and len exclude FW and
-    /// single-char segments. 0 means uniform. Divide by N² for true variance.
+    /// single-char segments and len stops at [`LENGTH_VARIANCE_MAX_CHARS`].
+    /// 0 means uniform. Divide by N² for true variance.
     pub length_variance_raw: i64,
     /// Number of content-word segments used in variance calculation.
     pub length_variance_n: i64,
@@ -46,11 +63,10 @@ impl PathFeatures {
 }
 
 /// The path-level length-variance term for `(raw, n)` as in
-/// [`PathFeatures`]: `raw * weight / n²`, at most
-/// [`FeatureWeights::length_variance_max`]; 0 below two content words.
+/// [`PathFeatures`]: `raw * weight / n²`, 0 below two content words.
 pub fn variance_cost(raw: i64, n: i64, w: &FeatureWeights) -> i64 {
     if n >= 2 {
-        (raw * w.length_variance / (n * n)).min(w.length_variance_max)
+        raw * w.length_variance / (n * n)
     } else {
         0
     }
@@ -99,24 +115,28 @@ impl std::ops::AddAssign for SegmentRerank {
 
 /// Weights for combining path features into a cost adjustment.
 /// Each weight scales its corresponding feature (script cost is unscaled).
-/// No `Default`: [`Self::from_settings`] is the one source of the values, so
-/// the cap cannot differ from the segment penalty Viterbi charges. Code that
-/// varies a weight starts from it (`..FeatureWeights::from_settings()`).
 #[derive(Debug, Clone)]
 pub struct FeatureWeights {
     /// Length variance weight (applied as variance_raw * weight / N²).
     pub length_variance: i64,
-    /// Upper bound on the weighted length-variance term: the segment penalty.
-    /// Two paths' terms then differ by at most what Viterbi charges for one
-    /// content word, whatever the number of words, so evenness alone never
-    /// outweighs an extra content word. (A function word is charged half,
-    /// so it can outweigh an extra one of those.) Without the bound the term
-    /// grows with the square of a word's length and splits long words (#410).
-    pub length_variance_max: i64,
     /// Per-occurrence te-form kanji penalty.
     pub te_kanji: i64,
     /// Per-occurrence single-char kanji penalty.
     pub single_kanji: i64,
+}
+
+impl Default for FeatureWeights {
+    fn default() -> Self {
+        use crate::settings::{
+            DEFAULT_LENGTH_VARIANCE_WEIGHT, DEFAULT_SINGLE_CHAR_KANJI_PENALTY,
+            DEFAULT_TE_FORM_KANJI_PENALTY,
+        };
+        Self {
+            length_variance: DEFAULT_LENGTH_VARIANCE_WEIGHT,
+            te_kanji: DEFAULT_TE_FORM_KANJI_PENALTY,
+            single_kanji: DEFAULT_SINGLE_CHAR_KANJI_PENALTY,
+        }
+    }
 }
 
 impl FeatureWeights {
@@ -137,7 +157,6 @@ impl FeatureWeights {
         let s = crate::settings::settings();
         Self {
             length_variance: s.reranker.length_variance_weight,
-            length_variance_max: s.cost.segment_penalty,
             te_kanji: s.reranker.te_form_kanji_penalty,
             single_kanji: s.reranker.single_char_kanji_penalty,
         }
@@ -230,7 +249,8 @@ impl FeatureConfig<'_> {
     }
 
     /// Length variance of the path's content-word segments, excluding FW and
-    /// single-char segments: `(raw, n)` as in [`PathFeatures`], `(0, 0)` when
+    /// single-char segments, long words clamped
+    /// ([`LENGTH_VARIANCE_MAX_CHARS`]): `(raw, n)` as in [`PathFeatures`], `(0, 0)` when
     /// the path has no variance term.
     fn length_variance(&self, path: &ScoredPath) -> (i64, i64) {
         if path.segments.len() < 3 {
@@ -242,7 +262,7 @@ impl FeatureConfig<'_> {
             .filter_map(|s| {
                 let len = s.reading.chars().count() as i64;
                 if len > 1 && !self.conn.is_some_and(|c| c.is_function_word(s.left_id)) {
-                    Some(len)
+                    Some(len.min(LENGTH_VARIANCE_MAX_CHARS))
                 } else {
                     None
                 }

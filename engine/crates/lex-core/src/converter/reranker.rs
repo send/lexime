@@ -53,8 +53,8 @@ impl<'a> FeaturePricer<'a> {
 
     /// What [`Self::adjustment`] is made of, for display: each segment's
     /// amounts, in path order, and the path-level length-variance term. Both
-    /// read the same per-segment features `extract` sums, whose weights are
-    /// linear, and the same `variance_cost`, so the segments' totals plus the term equal the
+    /// read the same per-segment features `extract` sums, and the weights
+    /// are linear, so the segments' totals plus the term equal the
     /// adjustment (a test pins it).
     pub fn parts(&self, path: &ScoredPath) -> (Vec<SegmentRerank>, i64) {
         let segments = self
@@ -76,8 +76,8 @@ impl<'a> FeaturePricer<'a> {
 /// search-quality parameters:
 ///
 /// - **Length variance**: penalises uneven segment splits so that more uniform
-///   segmentations are preferred when Viterbi costs are close. Capped at the
-///   segment penalty ([`FeatureWeights::length_variance_max`])
+///   segmentations are preferred when Viterbi costs are close. A long word
+///   counts as 7 characters, so keeping one whole is not itself uneven
 /// - **Script cost**: penalises katakana / Latin surfaces and rewards mixed-script
 ///   (kanji+kana) surfaces — a ranking preference that doesn't affect search quality
 /// - **Te-form kanji**: penalises a kanji segment right after a て/で function word
@@ -389,39 +389,39 @@ mod tests {
         );
     }
 
-    /// #410: the term stops at its cap, for two content words and for more;
-    /// below it the value is `raw * weight / n²`.
+    /// #410: a long word counts as 7 characters, so the term alone never
+    /// exceeds the admission window, while the short words still tell paths
+    /// apart.
     #[test]
-    fn length_variance_stops_at_its_cap() {
+    fn length_variance_clamps_long_words() {
         // The term of a path whose content words have these reading lengths,
         // a particle after the first.
-        let term = |lengths: &[usize], length_variance, length_variance_max| {
-            let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
+        let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
+        let pricer = FeaturePricer::new(Some(&conn), None);
+        let term = |lengths: &[usize]| {
             let mut segments: Vec<RichSegment> = lengths
                 .iter()
                 .map(|&n| seg(&"あ".repeat(n), "語", 1))
                 .collect();
             segments.insert(1, seg("が", "が", 2));
-            let weights = FeatureWeights {
-                length_variance,
-                length_variance_max,
-                te_kanji: 0,
-                single_kanji: 0,
-            };
-            let pricer = FeaturePricer::with_weights(weights, Some(&conn), None);
             pricer.parts(&path(segments, 100)).1
         };
-        // Two content words, L and 2: 250 * (L - 2)².
-        assert_eq!(term(&[6, 2], 1000, 5000), 4000);
-        assert_eq!(term(&[7, 2], 1000, 5000), 5000);
-        assert_eq!(term(&[16, 2], 1000, 5000), 5000);
-        // Three: raw 3 * 24 - 64 = 8, over 9.
-        assert_eq!(term(&[4, 2, 2], 1000, 5000), 888);
-        assert_eq!(term(&[12, 2, 2], 1000, 5000), 5000);
-        // The cap is on the weighted term; 0 turns the term off.
-        assert_eq!(term(&[16, 2], 10, 5000), 490);
-        assert_eq!(term(&[16, 2], 1000, 7000), 7000);
-        assert_eq!(term(&[16, 2], 1000, 0), 0);
+        let weight = settings().reranker.length_variance_weight;
+        // L and 2: weight * (L - 2)² / 4 up to 7, the same from there on.
+        assert_eq!(term(&[6, 2]), weight * 16 / 4);
+        assert_eq!(term(&[7, 2]), weight * 25 / 4);
+        assert_eq!(term(&[8, 2]), term(&[7, 2]));
+        assert_eq!(term(&[16, 2]), term(&[7, 2]));
+        // 7 is the largest such length inside the window, and no number of
+        // words takes the term further.
+        let window = settings().candidates.max_cost_gap;
+        assert!(term(&[16, 2]) <= window);
+        assert!(weight * 36 / 4 > window, "8 characters would not fit");
+        assert!(term(&[16, 16, 2, 2]) <= term(&[16, 2]));
+        assert!(term(&[16, 2, 2]) <= term(&[16, 2]));
+        // 発表した / 発表下 after a long word: the extra 2-character noun
+        // still costs more.
+        assert!(term(&[12, 5, 2]) > term(&[12, 5]));
     }
 
     #[test]
@@ -522,7 +522,6 @@ mod tests {
             length_variance: 0,
             te_kanji: 0,
             single_kanji: SK,
-            ..FeatureWeights::from_settings()
         };
         FeaturePricer::with_weights(weights, Some(conn), dict)
     }
@@ -626,15 +625,13 @@ mod tests {
 
     /// `adjustment` is the production price (`extract` then the weights);
     /// explain shows it as per-segment parts plus the length-variance term.
-    /// The segment terms are linear and the variance term is one amount (the
-    /// cap included), so the two agree: every term live here.
+    /// The weights are linear, so the two agree: every term live here.
     #[test]
     fn adjustment_equals_the_parts_it_is_displayed_as() {
         // 1 = content word, 2 = function word.
         let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
         let weights = FeatureWeights {
             length_variance: 7,
-            length_variance_max: 5,
             te_kanji: 300,
             single_kanji: 1000,
         };
@@ -658,7 +655,7 @@ mod tests {
             assert_eq!(pricer.adjustment(p), total);
         }
         let (parts, lv) = pricer.parts(&paths[0]);
-        assert_eq!(lv, 5, "fixture: the variance term is live, at its cap");
+        assert!(lv != 0, "fixture: the variance term is live");
         assert!(parts.iter().any(|r| r.te_form_kanji_penalty != 0));
         assert!(parts.iter().any(|r| r.single_char_kanji_penalty != 0));
     }

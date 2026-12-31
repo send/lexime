@@ -4,7 +4,6 @@
 //! as settings are per process.
 
 use lex_core::candidates::generate_candidates;
-use lex_core::converter::tune::FeatureWeights;
 use lex_core::converter::ConversionContext;
 use lex_core::dict::connection::ConnectionMatrix;
 use lex_core::dict::{DictEntry, TrieDictionary};
@@ -38,11 +37,6 @@ fn conversion_holds_every_knob_at_its_bound() {
     init_custom(toml).unwrap();
     assert_eq!(settings().load_warnings().len(), bounded.len());
     assert_eq!(settings().candidates.nbest, MAX_NBEST);
-    // The length-variance cap follows segment_penalty, not its default.
-    assert_eq!(
-        FeatureWeights::from_settings().length_variance_max,
-        MAX_COST_KNOB
-    );
 
     // Id 1 is a function word; every connection costs the i16 maximum.
     let costs = format!("2\n{}", "32767\n".repeat(4));

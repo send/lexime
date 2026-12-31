@@ -5,9 +5,6 @@
 # as it is for any negative number.
 
 [cost]
-# Price of one more segment on a path (half for a function word). Also the cap
-# on rerank's length-variance term (length_variance_weight below): changing
-# this moves both, and 0 turns that term off. #410
 segment_penalty = 5000
 mixed_script_bonus = 3000
 # Tie-breaker only. Was 5000, which overrode the dictionary's own cost
@@ -28,7 +25,8 @@ latin_penalty = 20000
 unknown_word_cost = 10000
 
 [reranker]
-# The weighted term stops at segment_penalty (above).
+# On the variance of the content words' reading lengths, a word longer than 7
+# characters counted as 7.
 length_variance_weight = 1000
 te_form_kanji_penalty = 2000
 single_char_kanji_penalty = 0
