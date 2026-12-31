@@ -144,6 +144,9 @@ impl Settings {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CostSettings {
+    /// Viterbi's price of one more segment (half for a function word), and
+    /// the cap on rerank's length-variance term
+    /// (`FeatureWeights::length_variance_max`): changing it moves both.
     pub segment_penalty: i64,
     pub mixed_script_bonus: i64,
     /// Script price of an all-katakana segment, and of a Latin unit formed
@@ -157,11 +160,9 @@ pub struct CostSettings {
     pub unknown_word_cost: i16,
 }
 
-/// Default length variance weight (shared with FeatureWeights::default()).
-pub const DEFAULT_LENGTH_VARIANCE_WEIGHT: i64 = 1000;
-/// Default te-form kanji penalty (shared with FeatureWeights::default()).
+/// Default te-form kanji penalty (the serde default).
 pub const DEFAULT_TE_FORM_KANJI_PENALTY: i64 = 2000;
-/// Default single-char kanji penalty (shared with FeatureWeights::default()).
+/// Default single-char kanji penalty (the serde default).
 pub const DEFAULT_SINGLE_CHAR_KANJI_PENALTY: i64 = 0;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,7 +191,7 @@ pub const DEFAULT_HALF_LIFE_HOURS: f64 = 168.0;
 ///
 /// The largest power of ten the tightest product holds: a history entry's
 /// `frequency` (u32) times `boost_per_use`. A path's sums stay far inside i64
-/// too; the largest, the length-variance term, is at most `chars³ / 2` times
+/// too; the largest, the length-variance term before its cap, is at most `chars³ / 2` times
 /// its weight, which fits up to about 2600 characters. Typed kana is flushed
 /// at about 100 bytes; the inputs that skip that check do not come near 2600.
 /// Word and connection costs are i16, so at the bound a knob already outweighs
@@ -623,12 +624,7 @@ mod tests {
         assert_eq!(s.reranker.length_variance_weight, 1000);
         assert_eq!(s.reranker.te_form_kanji_penalty, 2000);
         assert_eq!(s.reranker.single_char_kanji_penalty, 0);
-        // The shipped file and the consts (the serde defaults and
-        // FeatureWeights::default) must not drift apart.
-        assert_eq!(
-            s.reranker.length_variance_weight,
-            DEFAULT_LENGTH_VARIANCE_WEIGHT
-        );
+        // The shipped file and the serde defaults must not drift apart.
         assert_eq!(
             s.reranker.te_form_kanji_penalty,
             DEFAULT_TE_FORM_KANJI_PENALTY

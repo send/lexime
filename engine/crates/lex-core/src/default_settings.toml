@@ -5,6 +5,9 @@
 # as it is for any negative number.
 
 [cost]
+# Price of one more segment on a path (half for a function word). Also the cap
+# on rerank's length-variance term (length_variance_weight below): changing
+# this moves both, and 0 turns that term off. #410
 segment_penalty = 5000
 mixed_script_bonus = 3000
 # Tie-breaker only. Was 5000, which overrode the dictionary's own cost

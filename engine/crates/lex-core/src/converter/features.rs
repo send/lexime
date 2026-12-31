@@ -46,10 +46,11 @@ impl PathFeatures {
 }
 
 /// The path-level length-variance term for `(raw, n)` as in
-/// [`PathFeatures`]: `raw * weight / n²`, 0 below two content words.
+/// [`PathFeatures`]: `raw * weight / n²`, at most
+/// [`FeatureWeights::length_variance_max`]; 0 below two content words.
 pub fn variance_cost(raw: i64, n: i64, w: &FeatureWeights) -> i64 {
     if n >= 2 {
-        raw * w.length_variance / (n * n)
+        (raw * w.length_variance / (n * n)).min(w.length_variance_max)
     } else {
         0
     }
@@ -98,28 +99,25 @@ impl std::ops::AddAssign for SegmentRerank {
 
 /// Weights for combining path features into a cost adjustment.
 /// Each weight scales its corresponding feature (script cost is unscaled).
+/// No `Default`: [`Self::from_settings`] is the one source of the values, so
+/// the cap cannot differ from the segment penalty Viterbi charges. Code that
+/// varies a weight starts from it (`..FeatureWeights::from_settings()`).
 #[derive(Debug, Clone)]
 pub struct FeatureWeights {
-    /// Length variance weight (applied as variance_raw * weight / N²).
+    /// Length variance weight (applied as variance_raw * weight / N², then
+    /// capped at `length_variance_max`).
     pub length_variance: i64,
+    /// Upper bound on the weighted length-variance term: the segment penalty.
+    /// Two paths' terms then differ by at most what Viterbi charges for one
+    /// content word, whatever the number of words, so evenness alone never
+    /// outweighs an extra content word. (A function word is charged half,
+    /// so it can outweigh an extra one of those.) Without the bound the term
+    /// grows with the square of a word's length and splits long words (#410).
+    pub length_variance_max: i64,
     /// Per-occurrence te-form kanji penalty.
     pub te_kanji: i64,
     /// Per-occurrence single-char kanji penalty.
     pub single_kanji: i64,
-}
-
-impl Default for FeatureWeights {
-    fn default() -> Self {
-        use crate::settings::{
-            DEFAULT_LENGTH_VARIANCE_WEIGHT, DEFAULT_SINGLE_CHAR_KANJI_PENALTY,
-            DEFAULT_TE_FORM_KANJI_PENALTY,
-        };
-        Self {
-            length_variance: DEFAULT_LENGTH_VARIANCE_WEIGHT,
-            te_kanji: DEFAULT_TE_FORM_KANJI_PENALTY,
-            single_kanji: DEFAULT_SINGLE_CHAR_KANJI_PENALTY,
-        }
-    }
 }
 
 impl FeatureWeights {
@@ -140,6 +138,7 @@ impl FeatureWeights {
         let s = crate::settings::settings();
         Self {
             length_variance: s.reranker.length_variance_weight,
+            length_variance_max: s.cost.segment_penalty,
             te_kanji: s.reranker.te_form_kanji_penalty,
             single_kanji: s.reranker.single_char_kanji_penalty,
         }
