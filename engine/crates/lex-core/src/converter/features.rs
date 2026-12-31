@@ -249,8 +249,7 @@ impl FeatureConfig<'_> {
     }
 
     /// Length variance of the path's content-word segments, excluding FW and
-    /// single-char segments, long words clamped
-    /// ([`LENGTH_VARIANCE_MAX_CHARS`]): `(raw, n)` as in [`PathFeatures`], `(0, 0)` when
+    /// single-char segments: `(raw, n)` as in [`PathFeatures`], `(0, 0)` when
     /// the path has no variance term.
     fn length_variance(&self, path: &ScoredPath) -> (i64, i64) {
         if path.segments.len() < 3 {

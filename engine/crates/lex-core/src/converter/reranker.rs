@@ -76,8 +76,8 @@ impl<'a> FeaturePricer<'a> {
 /// search-quality parameters:
 ///
 /// - **Length variance**: penalises uneven segment splits so that more uniform
-///   segmentations are preferred when Viterbi costs are close. A long word
-///   counts as 7 characters, so keeping one whole is not itself uneven
+///   segmentations are preferred when Viterbi costs are close. A word longer
+///   than 7 characters counts as 7, which bounds the term
 /// - **Script cost**: penalises katakana / Latin surfaces and rewards mixed-script
 ///   (kanji+kana) surfaces — a ranking preference that doesn't affect search quality
 /// - **Te-form kanji**: penalises a kanji segment right after a て/で function word
