@@ -144,9 +144,8 @@ impl Settings {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct CostSettings {
-    /// Viterbi's price of one more segment (half for a function word), and
-    /// the cap on rerank's length-variance term
-    /// (`FeatureWeights::length_variance_max`): changing it moves both.
+    /// Also the cap on rerank's length-variance term
+    /// (`FeatureWeights::length_variance_max`).
     pub segment_penalty: i64,
     pub mixed_script_bonus: i64,
     /// Script price of an all-katakana segment, and of a Latin unit formed

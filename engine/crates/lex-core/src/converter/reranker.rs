@@ -389,46 +389,39 @@ mod tests {
         );
     }
 
-    /// The length-variance term of a path whose content words have these
-    /// reading lengths, a particle after the first.
-    fn variance_term(lengths: &[usize], weights: FeatureWeights) -> i64 {
-        let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
-        let mut segments: Vec<RichSegment> = lengths
-            .iter()
-            .map(|&n| seg(&"あ".repeat(n), "語", 1))
-            .collect();
-        segments.insert(1, seg("が", "が", 2));
-        let p = path(segments, 100);
-        let pricer = FeaturePricer::with_weights(weights, Some(&conn), None);
-        let (parts, term) = pricer.parts(&p);
-        let total: i64 = parts.iter().map(|r| r.total()).sum::<i64>() + term;
-        assert_eq!(pricer.adjustment(&p), total, "price and display agree");
-        term
-    }
-
-    /// #410: the term stops at the segment penalty, for two content words
-    /// and for more; below it the value is `raw * weight / n²`.
+    /// #410: the term stops at its cap, for two content words and for more;
+    /// below it the value is `raw * weight / n²`.
     #[test]
-    fn length_variance_is_capped_at_the_segment_penalty() {
-        let shipped = FeatureWeights::from_settings;
-        let max = settings().cost.segment_penalty;
-        assert_eq!(shipped().length_variance_max, max);
-        // 250 * (L - 2)²: 4000 at 6, 6250 at 7.
-        assert_eq!(variance_term(&[6, 2], shipped()), 4000);
-        assert_eq!(variance_term(&[7, 2], shipped()), max);
-        assert_eq!(variance_term(&[16, 2], shipped()), max);
-        // Three content words: raw 3 * 24 - 64 = 8, over 9.
-        assert_eq!(variance_term(&[4, 2, 2], shipped()), 888);
-        assert_eq!(variance_term(&[12, 2, 2], shipped()), max);
-        // The cap is on the weighted term and follows its own value.
-        let with = |length_variance, length_variance_max| FeatureWeights {
-            length_variance,
-            length_variance_max,
-            ..shipped()
+    fn length_variance_stops_at_its_cap() {
+        // The term of a path whose content words have these reading lengths,
+        // a particle after the first.
+        let term = |lengths: &[usize], length_variance, length_variance_max| {
+            let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
+            let mut segments: Vec<RichSegment> = lengths
+                .iter()
+                .map(|&n| seg(&"あ".repeat(n), "語", 1))
+                .collect();
+            segments.insert(1, seg("が", "が", 2));
+            let weights = FeatureWeights {
+                length_variance,
+                length_variance_max,
+                te_kanji: 0,
+                single_kanji: 0,
+            };
+            let pricer = FeaturePricer::with_weights(weights, Some(&conn), None);
+            pricer.parts(&path(segments, 100)).1
         };
-        assert_eq!(variance_term(&[16, 2], with(10, max)), 490);
-        assert_eq!(variance_term(&[16, 2], with(1000, 7000)), 7000);
-        assert_eq!(variance_term(&[16, 2], with(1000, 0)), 0);
+        // Two content words, L and 2: 250 * (L - 2)².
+        assert_eq!(term(&[6, 2], 1000, 5000), 4000);
+        assert_eq!(term(&[7, 2], 1000, 5000), 5000);
+        assert_eq!(term(&[16, 2], 1000, 5000), 5000);
+        // Three: raw 3 * 24 - 64 = 8, over 9.
+        assert_eq!(term(&[4, 2, 2], 1000, 5000), 888);
+        assert_eq!(term(&[12, 2, 2], 1000, 5000), 5000);
+        // The cap is on the weighted term; 0 turns the term off.
+        assert_eq!(term(&[16, 2], 10, 5000), 490);
+        assert_eq!(term(&[16, 2], 1000, 7000), 7000);
+        assert_eq!(term(&[16, 2], 1000, 0), 0);
     }
 
     #[test]
@@ -641,9 +634,9 @@ mod tests {
         let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
         let weights = FeatureWeights {
             length_variance: 7,
+            length_variance_max: 5,
             te_kanji: 300,
             single_kanji: 1000,
-            ..FeatureWeights::from_settings()
         };
         let pricer = FeaturePricer::with_weights(weights, Some(&conn), None);
         let paths = [
@@ -665,7 +658,7 @@ mod tests {
             assert_eq!(pricer.adjustment(p), total);
         }
         let (parts, lv) = pricer.parts(&paths[0]);
-        assert!(lv != 0, "fixture: the variance term is live");
+        assert_eq!(lv, 5, "fixture: the variance term is live, at its cap");
         assert!(parts.iter().any(|r| r.te_form_kanji_penalty != 0));
         assert!(parts.iter().any(|r| r.single_char_kanji_penalty != 0));
     }

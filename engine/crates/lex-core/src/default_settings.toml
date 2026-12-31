@@ -28,6 +28,7 @@ latin_penalty = 20000
 unknown_word_cost = 10000
 
 [reranker]
+# The weighted term stops at segment_penalty (above).
 length_variance_weight = 1000
 te_form_kanji_penalty = 2000
 single_char_kanji_penalty = 0

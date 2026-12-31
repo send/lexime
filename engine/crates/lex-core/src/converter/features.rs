@@ -104,8 +104,7 @@ impl std::ops::AddAssign for SegmentRerank {
 /// varies a weight starts from it (`..FeatureWeights::from_settings()`).
 #[derive(Debug, Clone)]
 pub struct FeatureWeights {
-    /// Length variance weight (applied as variance_raw * weight / N², then
-    /// capped at `length_variance_max`).
+    /// Length variance weight (applied as variance_raw * weight / N²).
     pub length_variance: i64,
     /// Upper bound on the weighted length-variance term: the segment penalty.
     /// Two paths' terms then differ by at most what Viterbi charges for one

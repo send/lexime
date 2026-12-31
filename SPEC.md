@@ -563,7 +563,7 @@ Tombstone の WAL 耐久化が失敗した場合（`Io` / `SyncFailed`）は、�
 | セクション | パラメータ |
 |---|---|
 | `[cost]` | segment_penalty（分節 1 つの価格。機能語は半分。rerank の length variance の項の上限も兼ねるので、変えると両方が動く。0 ならその項は効かない）, mixed_script_bonus, katakana_penalty（全カタカナのセグメントと、入力した数字の直後に形成された Latin 単位の script 価格 — 外来表記 2 種を同じ値で動かす。上げると両方の価格が同じだけ上がる）, pure_kanji_bonus, latin_penalty（Latin を含むセグメントの penalty。入力した数字の直後に形成された Latin 単位を除く）, unknown_word_cost |
-| `[reranker]` | length_variance_weight, te_form_kanji_penalty, single_char_kanji_penalty |
+| `[reranker]` | length_variance_weight（項の上限は `segment_penalty`）, te_form_kanji_penalty, single_char_kanji_penalty |
 | `[history]` | boost_per_use, max_boost, half_life_hours, max_unigrams, max_bigrams |
 | `[candidates]` | nbest, max_results, max_cost_gap（履歴前 #1 からのコスト差の上限。4000 未満は 4000 として働く。`i64::MAX` で無効化。省略時は既定値。数字・カタカナの方針価格はこの値に依らない） |
 | `[snippets]` | trigger（スニペットモードのトリガーキー。省略時は表ごと省いた時も既定の `ctrl+shift+/`、空文字で無効）, variables（`$name` 展開用のユーザー定義変数） |
