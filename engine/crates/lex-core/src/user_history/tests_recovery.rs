@@ -3322,6 +3322,8 @@ fn t13_a_wal_that_cannot_be_moved_aside_is_not_appended_to() {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
     let enforced = fs::write(dir.join("probe"), b"").is_err();
     let (_, mut wal, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    // Before the append, which has a header check of its own.
+    let frozen = wal.is_frozen();
     let appended = wal.append(&seg(A), T0);
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
     if !enforced {
@@ -3329,6 +3331,6 @@ fn t13_a_wal_that_cannot_be_moved_aside_is_not_appended_to() {
         return;
     }
     assert_eq!(report.wal_state, WalState::Quarantined);
-    assert!(wal.is_frozen() && appended.is_err());
+    assert!(frozen && report.appends_frozen && appended.is_err());
     assert_eq!(fs::read(&f.wal).unwrap(), b"LXWLgarbage");
 }
