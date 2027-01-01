@@ -158,10 +158,9 @@ pub fn commit(checkpoint_path: &Path, empty: &UserHistory) -> io::Result<Leftove
 }
 
 /// Erase every wipe target except the checkpoint. `so_far` is what the
-/// [`commit`] left. `commit_log` is the outcome
-/// of erasing the commit log, which comes first and which a live engine must do
-/// under that log's own lock; taking it as an argument keeps it from being
-/// forgotten.
+/// [`commit`] left. `commit_log` is the outcome of erasing the commit log, which
+/// comes first and which a live engine must do under that log's own lock; taking
+/// it as an argument keeps it from being forgotten.
 ///
 /// Every step runs whatever the earlier ones did: each file holds user text and
 /// they are independent of each other. The WAL goes last because it is the one

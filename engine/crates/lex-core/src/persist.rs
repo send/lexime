@@ -265,12 +265,7 @@ pub(crate) enum Found {
 /// the errno, which differs by kind and platform. A substitution between the two
 /// only changes which of the two refusals is reported.
 pub(crate) fn read_regular(path: &Path) -> io::Result<Found> {
-    let read = open_regular(path).and_then(|mut f| {
-        let mut bytes = Vec::new();
-        f.read_to_end(&mut bytes)?;
-        Ok(bytes)
-    });
-    match read {
+    match open_regular(path).and_then(read_all) {
         Ok(bytes) => Ok(Found::Bytes(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Found::Missing),
         Err(e) => match fs::symlink_metadata(path) {
@@ -285,7 +280,10 @@ pub(crate) fn read_regular(path: &Path) -> io::Result<Found> {
 /// have linked on purpose.
 #[cfg(unix)]
 pub(crate) fn read_through_links(path: &Path) -> io::Result<Vec<u8>> {
-    let mut f = open_checked(fs::OpenOptions::new().read(true), libc::O_NONBLOCK, path)?;
+    open_checked(fs::OpenOptions::new().read(true), libc::O_NONBLOCK, path).and_then(read_all)
+}
+
+fn read_all(mut f: File) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     f.read_to_end(&mut bytes)?;
     Ok(bytes)

@@ -267,7 +267,9 @@ what a generic reviewer misses:
   dictionary** differs on purpose: it may be linked deliberately, so the link is
   followed (`read_through_links`) and only what is not a file at the end of it is
   refused, as an `Err` and not a quarantine — it holds no words to lose, and
-  moving it would move the user's link;
+  moving it would move the user's link. (Only the read follows: a `save`, and
+  the quarantine of a file whose *content* is corrupt, act on the link itself,
+  as before);
   promotion of an `Unflushed{seq}` witness to `Lost` is **mandatory, not an
   optimization** — a seq is a position within one WAL file, not an epoch, and
   the witness test `seq > applied_seq` is an *inequality over a high water

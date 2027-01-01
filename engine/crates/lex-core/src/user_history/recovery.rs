@@ -293,8 +293,8 @@ pub fn open_recovering(
             (UserHistory::new(), false, false)
         }
         CheckpointLoaded::Corrupt(e) => {
+            // Moved aside below, once nothing can fail the open any more.
             warn!("user history checkpoint corrupt ({e}); quarantining");
-            quarantine(checkpoint_path, &mut report.quarantined_paths);
             report.checkpoint_state = CheckpointState::Quarantined;
             (UserHistory::new(), false, false)
         }
@@ -333,6 +333,11 @@ pub fn open_recovering(
     } else {
         persist::read_regular(&wal_path)?
     };
+    // Only now: an `Err` above drops the report, and with the file already
+    // moved the next start would find a checkpoint that is merely missing.
+    if report.checkpoint_state == CheckpointState::Quarantined {
+        quarantine(checkpoint_path, &mut report.quarantined_paths);
+    }
     match wal_found {
         Found::Missing => {
             report.wal_state = WalState::Missing;
@@ -341,11 +346,7 @@ pub fn open_recovering(
         Found::NotRegular(e) => {
             // The name is freed, so the next append starts a fresh WAL there.
             warn!("user history WAL cannot be read ({e}); quarantining");
-            report.wal_state = WalState::Quarantined;
-            wal.adopt_empty(history.applied_seq());
-            if !quarantine(&wal_path, &mut report.quarantined_paths) {
-                wal.freeze();
-            }
+            quarantine_wal(&mut wal, &history, &mut report);
         }
         Found::Bytes(data) => {
             match classify_wal(&data) {
@@ -359,15 +360,7 @@ pub fn open_recovering(
                 }
                 WalFormat::BadHeader => {
                     warn!("user history WAL header unreadable; quarantining whole file");
-                    report.wal_state = WalState::Quarantined;
-                    if quarantine(&wal_path, &mut report.quarantined_paths) {
-                        wal.adopt_empty(history.applied_seq());
-                    } else {
-                        // The unreadable file is still in place; do not append
-                        // v2 frames after foreign bytes.
-                        wal.adopt_empty(history.applied_seq());
-                        wal.freeze();
-                    }
+                    quarantine_wal(&mut wal, &history, &mut report);
                 }
                 WalFormat::Legacy => {
                     if legacy_valid_prefix(&data) == 0 {
@@ -378,11 +371,7 @@ pub fn open_recovering(
                         // rather than silently discarding what may be the
                         // post-checkpoint tail.
                         warn!("headerless WAL with no readable v1 frame; quarantining");
-                        report.wal_state = WalState::Quarantined;
-                        wal.adopt_empty(history.applied_seq());
-                        if !quarantine(&wal_path, &mut report.quarantined_paths) {
-                            wal.freeze();
-                        }
+                        quarantine_wal(&mut wal, &history, &mut report);
                     } else if cp_is_v2 {
                         // Migration-crash residue: the v2 checkpoint already
                         // contains everything the v1 WAL held (§2.3/§7) —
@@ -861,6 +850,16 @@ pub(super) fn remove_recovery_artifacts(checkpoint_path: &Path) -> Leftovers {
         list_err,
     );
     left
+}
+
+/// Move the WAL aside and go on with an empty one. If it cannot be moved it is
+/// still in place, and v2 frames must not land after foreign bytes.
+fn quarantine_wal(wal: &mut HistoryWal, history: &UserHistory, report: &mut OpenReport) {
+    report.wal_state = WalState::Quarantined;
+    wal.adopt_empty(history.applied_seq());
+    if !quarantine(wal.wal_path(), &mut report.quarantined_paths) {
+        wal.freeze();
+    }
 }
 
 /// Adapter over [`persist::quarantine`] for the checkpoint/WAL recovery

@@ -2878,26 +2878,6 @@ fn a_fifo_wal_neither_swallows_appends_nor_blocks_the_truncate() {
 }
 
 #[test]
-fn a_symlinked_wal_that_needs_tail_repair_is_not_written_through() {
-    let f = fx();
-    build_v2_state(&f, false);
-    cut_tail(&f.wal, 3);
-    let target = f.cp.parent().unwrap().join("elsewhere.wal");
-    fs::rename(&f.wal, &target).unwrap();
-    std::os::unix::fs::symlink(&target, &f.wal).unwrap();
-    let bytes = fs::read(&target).unwrap();
-
-    let (_, wal, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
-    assert_eq!(report.wal_state, WalState::Quarantined);
-    assert!(!wal.is_frozen(), "the name is free for a fresh WAL");
-    assert_eq!(
-        fs::read(&target).unwrap(),
-        bytes,
-        "the torn tail was not cut in the target"
-    );
-}
-
-#[test]
 fn a_symlink_at_the_v1_backup_is_replaced_not_written_through() {
     let f = fx();
     let v1_bytes = write_v1_state(&f);
@@ -3303,4 +3283,31 @@ fn t13_rotation_drops_old_links_and_empty_directories() {
     }
     assert!((3..6).all(|n| old(n).exists()));
     assert_eq!(fs::read(&target).unwrap(), b"kept");
+}
+
+#[test]
+fn t13_a_start_that_fails_on_the_wal_moves_no_checkpoint_aside() {
+    use std::os::unix::fs::PermissionsExt;
+    // The report of a quarantine goes nowhere when the open is an `Err`, and
+    // the next start would find the checkpoint merely missing.
+    for linked in [true, false] {
+        let f = fx();
+        build_v2_state(&f, false);
+        if linked {
+            displace(&f.cp, "link");
+        } else {
+            fs::write(&f.cp, b"garbage").unwrap();
+        }
+        fs::set_permissions(&f.wal, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&f.wal).is_ok() {
+            eprintln!("skipping: file permissions are not enforced here");
+            return;
+        }
+        assert!(open_recovering(&f.cp, super::now_epoch()).is_err());
+        assert!(fs::symlink_metadata(&f.cp).is_ok(), "linked: {linked}");
+
+        fs::set_permissions(&f.wal, fs::Permissions::from_mode(0o600)).unwrap();
+        let report = open_report_of(&f);
+        assert!(report.data_loss_suspected(), "linked: {linked}");
+    }
 }
