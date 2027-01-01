@@ -2132,6 +2132,12 @@ mod tests {
         }
         assert!(artifact.exists());
 
+        // A path has one writer: let the compactions the commits posted end
+        // before a second handle opens it, as a restart would.
+        wait_until(
+            || Arc::strong_count(&hist) == 1,
+            "the posted compactions to finish",
+        );
         drop(hist);
         let hist = open_hist(&cp);
         assert!(hist.open_report().wipe_resumed);
