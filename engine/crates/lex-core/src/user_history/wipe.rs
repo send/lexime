@@ -7,7 +7,7 @@
 //! commit until all of that is gone. The protocol:
 //!
 //! 1. save the empty checkpoint **with** the mark — the commit point;
-//! 2. suspend WAL and commit-log appends;
+//! 2. suspend WAL and commit-log appends ([`suspend_appends`]);
 //! 3. erase the files ([`erase_rest`]);
 //! 4. save the current state **without** the mark, then drop it from memory
 //!    ([`settle`]), then resume appends.
@@ -29,6 +29,7 @@ use tracing::warn;
 
 use crate::persist::{self, AtomicWrite, Removed};
 
+use super::commit_log::CommitLog;
 use super::recovery::remove_recovery_artifacts;
 use super::wal::HistoryWal;
 
@@ -49,11 +50,7 @@ pub struct Leftovers {
 
 impl Leftovers {
     pub(crate) fn note(&mut self, path: &Path, outcome: io::Result<Removed>) {
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
+        let name = persist::file_label(path);
         match outcome {
             Ok(Removed::Gone) => {}
             Ok(Removed::Link) => self.not_ours.push(format!("{name} (link target kept)")),
@@ -130,6 +127,15 @@ pub struct WipeOutcome {
     /// What is still on disk, or why the wipe could not be recorded as done.
     /// `None` when everything was erased.
     pub problem: Option<String>,
+}
+
+/// Stop (or resume) writing learning to disk anywhere but the checkpoint, for
+/// as long as a wipe is unfinished. The only way to do either from outside this
+/// module: the next start of an unfinished wipe erases both files unread, so
+/// suspending one of them alone would lose what the other went on recording.
+pub fn suspend_appends(wal: &mut HistoryWal, commit_log: &mut CommitLog, suspended: bool) {
+    wal.set_suspended(suspended);
+    commit_log.set_suspended(suspended);
 }
 
 /// Erase every wipe target except the checkpoint. `commit_log` is the outcome

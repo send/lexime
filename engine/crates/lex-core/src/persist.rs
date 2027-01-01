@@ -282,7 +282,7 @@ pub(crate) fn regular_only(opts: &mut fs::OpenOptions, path: &Path) -> io::Resul
 
 /// The file name alone: the directory is the user's data location and the
 /// name is what tells a log reader which member of the family refused.
-fn file_label(path: &Path) -> String {
+pub(crate) fn file_label(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()

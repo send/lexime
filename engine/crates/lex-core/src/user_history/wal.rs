@@ -635,8 +635,8 @@ impl HistoryWal {
     }
 
     /// Refuse or accept appends around a wipe (see the `suspended` field docs).
-    /// The commit log has a twin; change both together.
-    pub fn set_suspended(&mut self, suspended: bool) {
+    /// Reached only through [`super::wipe::suspend_appends`].
+    pub(super) fn set_suspended(&mut self, suspended: bool) {
         self.suspended = suspended;
     }
 
@@ -662,7 +662,7 @@ impl HistoryWal {
     /// Highest seq physically present in the file (0 when header-only).
     /// A checkpoint whose `applied_seq` reaches this value covers every
     /// frame on disk — the clear protocol (§5.5) stamps its empty
-    /// checkpoint with it so all leftover frames replay as skips.
+    /// checkpoint with this or the seq in memory, whichever is higher.
     pub fn last_appended_seq(&self) -> u64 {
         self.last_appended_seq
     }
@@ -733,7 +733,7 @@ impl HistoryWal {
 
     /// Mark the on-disk file as not being in appendable v2 form (see the
     /// `frozen` field docs). Used by recovery when a repair fails, and by
-    /// the engine's clear when its truncation fails: appends must not land
+    /// [`Self::erase`] when the file can be neither truncated nor removed: appends must not land
     /// after bytes replay cannot read.
     pub fn freeze(&mut self) {
         self.set_frozen(true);

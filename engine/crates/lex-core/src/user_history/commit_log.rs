@@ -207,9 +207,9 @@ impl CommitLog {
         erase_at(&self.path)
     }
 
-    /// Refuse or accept lines around a wipe (module doc). The WAL has a twin;
-    /// change both together.
-    pub fn set_suspended(&mut self, suspended: bool) {
+    /// Refuse or accept lines around a wipe (module doc). Reached only through
+    /// [`super::wipe::suspend_appends`].
+    pub(super) fn set_suspended(&mut self, suspended: bool) {
         self.suspended = suspended;
     }
 }

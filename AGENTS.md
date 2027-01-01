@@ -361,8 +361,8 @@ what a generic reviewer misses:
   saw: a wipe writes an empty v2 checkpoint over the same file, superseding the
   un-migrated copy on purpose, and a veto keyed on the startup observation would
   outlive the bytes it protects and refuse the heal `clear` itself posts for a
-  failed physical step — a frozen WAL and a half-finished wipe with no retry, on
-  a flow that deliberately does not restart. The
+  WAL it could not empty — the erased input left in a frozen file with no retry,
+  on a flow that deliberately does not restart. The
   legacy-WAL variant is exempt because there the compaction *is* the heal;
   a startup retraction whose unlink fails hands the debt to
   `compaction_recommended` for promptness alone

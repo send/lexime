@@ -149,10 +149,9 @@ pub struct LexUserHistory {
     /// empty v2 checkpoint over the very same file, so its commit point
     /// supersedes the v1 bytes — deliberately; a wipe is a wipe — and a veto
     /// still keyed on the startup observation would go on refusing for the rest
-    /// of the process's life, including the heal `clear` posts for its own
-    /// failed physical steps. That leaves a frozen WAL and a half-finished wipe
-    /// with no retry short of a restart, on a path that deliberately does not
-    /// restart.
+    /// of the process's life, including the heal `clear` posts for a WAL it
+    /// could not empty. That leaves the erased input in a frozen file with no
+    /// retry short of a restart, on a path that deliberately does not restart.
     ///
     /// Set once at open, cleared once by the only other writer of the
     /// checkpoint path. Two readers, one cell: [`Self::run_compact_impl`]
@@ -231,15 +230,6 @@ pub struct LexUserHistory {
     /// blocker, and a mutex there can be waited on whenever a history worker
     /// is preempted mid-update, however briefly it means to hold it.
     inherited_owed: AtomicBool,
-}
-
-/// Stop (or resume) writing learning to disk anywhere but the checkpoint, for
-/// as long as a wipe is unfinished. One function for both files, because the
-/// next start of an unfinished wipe erases both unread
-/// ([`crate::user_history::wipe`]).
-fn suspend_appends(wal: &mut HistoryWal, commit_log: &mut CommitLog, suspended: bool) {
-    wal.set_suspended(suspended);
-    commit_log.set_suspended(suspended);
 }
 
 /// The two outstanding deletion claims, and what they project onto disk.
@@ -397,11 +387,10 @@ pub struct LexHistoryOpenReport {
     pub deletion_lost: bool,
     /// This startup went on with a wipe an earlier session left unfinished.
     pub wipe_resumed: bool,
-    /// …and something is still not erased. Latched like the other startup
-    /// facts: nothing retries it before the next start or the next `clear`.
-    pub wipe_incomplete: bool,
-    /// What is left, by file name; empty unless `wipe_incomplete`.
-    pub wipe_detail: String,
+    /// …and this, by file name, is still not erased. Latched like the other
+    /// startup facts: nothing retries it before the next start or the next
+    /// `clear`.
+    pub wipe_problem: Option<String>,
     pub frames_replayed: u64,
     pub frames_skipped: u64,
     pub quarantined_paths: Vec<String>,
@@ -411,7 +400,6 @@ pub struct LexHistoryOpenReport {
 
 impl From<&OpenReport> for LexHistoryOpenReport {
     fn from(r: &OpenReport) -> Self {
-        let wipe_problem = r.wipe.as_ref().and_then(|w| w.problem.as_ref());
         Self {
             checkpoint_state: match r.checkpoint_state {
                 CheckpointState::Loaded => LexHistoryCheckpointState::Loaded,
@@ -433,8 +421,7 @@ impl From<&OpenReport> for LexHistoryOpenReport {
             appends_frozen: r.appends_frozen,
             deletion_lost: r.deletion_lost,
             wipe_resumed: r.wipe.is_some(),
-            wipe_incomplete: wipe_problem.is_some(),
-            wipe_detail: wipe_problem.cloned().unwrap_or_default(),
+            wipe_problem: r.wipe.as_ref().and_then(|w| w.problem.clone()),
             frames_replayed: r.frames_replayed,
             frames_skipped: r.frames_skipped,
             // Lossy on purpose: display-only, and a non-UTF-8 path must not
@@ -467,7 +454,7 @@ impl LexUserHistory {
             tracing::info!("user history recovery events: {report:?}");
         }
         let mut commit_log = CommitLog::open_lazy(cp);
-        suspend_appends(
+        wipe::suspend_appends(
             &mut wal,
             &mut commit_log,
             report.wipe.as_ref().is_some_and(|w| w.appends_suspended),
@@ -1320,8 +1307,7 @@ impl LexUserHistory {
         // to prevent a compaction from doing — except here it is intended: a
         // wipe supersedes the history, including the copy nothing had migrated
         // yet. Leaving it set would refuse the heal this very call posts below
-        // when a physical step fails, so a partial wipe with a frozen WAL could
-        // never be retried in this process.
+        // for a WAL it could not empty.
         self.v1_checkpoint_retained.store(false, Ordering::SeqCst);
         // A wipe settles every claim before the cover, not after it: they said
         // an entry might be back, and now nothing is. Ordering matters — the
@@ -1381,7 +1367,7 @@ impl LexUserHistory {
         // that erases the file. Lock order: wal (held) -> commit_log.
         let log_left = {
             let mut commit_log = lock_recover(&self.commit_log);
-            suspend_appends(&mut wal, &mut commit_log, true);
+            wipe::suspend_appends(&mut wal, &mut commit_log, true);
             commit_log.wipe(&wal)
         };
         let left = wipe::erase_rest(&mut wal, log_left);
@@ -1396,33 +1382,28 @@ impl LexUserHistory {
         if outcome.finished {
             write_recover(&self.inner).wipe_finished();
         }
-        suspend_appends(
+        wipe::suspend_appends(
             &mut wal,
             &mut lock_recover(&self.commit_log),
             outcome.appends_suspended,
         );
+        let wal_frozen = wal.is_frozen();
         drop(wal);
 
+        if marker_stuck || wal_frozen {
+            // Neither is needed for correctness, and neither finishes a wipe
+            // (the next start does). A stuck marker is reconciled by the next
+            // commit anyway, but a user who wipes and stops typing should not
+            // wait for one. A frozen WAL still holds the erased input, and the
+            // compaction tries the truncation again.
+            self.spawn_compact();
+        }
         match outcome.problem {
-            None => {
-                if marker_stuck {
-                    // Promptness only. Correctness is the commit-path
-                    // reconcile: the next commit retires this record whether or
-                    // not the compaction below ever runs. Without it a user who
-                    // wipes and then stops typing would keep a stale file until
-                    // they resumed — harmless, but a wipe should finish.
-                    self.spawn_compact();
-                }
-                Ok(())
-            }
+            None => Ok(()),
             Some(msg) => {
                 // The logical clear is done (memory and checkpoint are empty)
-                // but some bytes remain. Surface it so the UI can say the wipe
-                // is incomplete (never silent), and post a compaction to heal a
-                // WAL that could not be rewritten. That one does not finish the
-                // wipe: the next start does.
+                // but some bytes remain: say so, never silently.
                 warn!("clear: {msg}");
-                self.spawn_compact();
                 Err(LexError::Io { msg })
             }
         }
@@ -2141,7 +2122,7 @@ mod tests {
         drop(hist);
         let hist = open_hist(&cp);
         assert!(hist.open_report().wipe_resumed);
-        assert!(!hist.open_report().wipe_incomplete);
+        assert!(hist.open_report().wipe_problem.is_none());
         assert!(!artifact.exists());
         assert!(!marked(&cp));
         assert!(learned(&hist, "きょう").is_empty());
@@ -2165,8 +2146,7 @@ mod tests {
             open_hist(&cp)
         };
         let report = hist.open_report();
-        assert!(report.wipe_incomplete && !report.clean);
-        assert!(!report.wipe_detail.is_empty());
+        assert!(report.wipe_problem.is_some() && !report.clean);
         hist.apply_records(&[committed("あす", "明日")]);
         let _gate = hist.lock_gate();
         assert_nothing_appended(&hist, &cp);
@@ -3471,9 +3451,9 @@ mod tests {
         // empty v2 checkpoint, on purpose: a wipe supersedes the history,
         // including the copy nothing had migrated yet. Keyed on the startup
         // report the veto would outlive the bytes it protects and refuse the
-        // heal `clear` itself posts for a failed physical step, leaving a
-        // frozen WAL and a half-finished wipe with no retry short of a restart
-        // — on a flow that deliberately does not restart.
+        // heal `clear` itself posts for a WAL it could not empty, leaving the
+        // erased input in a frozen file with no retry short of a restart — on a
+        // flow that deliberately does not restart.
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
         let hist = hist_with_retained_v1(&cp);

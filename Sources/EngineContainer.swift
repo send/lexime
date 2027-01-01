@@ -37,7 +37,7 @@ final class EngineContainer {
         dataLossSuspected: Bool,
         detail: String,
         deletionDetail: String,
-        incompleteWipe: String? = nil
+        incompleteWipe: String?
     ) -> [EngineInitFailure] {
         var failures: [EngineInitFailure] = []
         if deletionLost {
@@ -53,8 +53,7 @@ final class EngineContainer {
     }
 
     /// Drop the lost-deletion row, whether because a wipe made the claim false
-    /// or because the user acknowledged it. The only latched row with a
-    /// retraction, and both of its retractions are user actions.
+    /// or because the user acknowledged it. Both retractions are user actions.
     ///
     /// Both callers reach it through `EngineControlService.retractRowIfSettled`,
     /// which gates on the engine's own `deletionReportOwed()` rather than on
@@ -205,8 +204,10 @@ final class EngineContainer {
             }
             // A line of its own for the same reason: independent of the chain
             // below, and the one place the file names are shown.
-            if report.wipeIncomplete {
-                NSLog("Lexime: An earlier history wipe is still incomplete (%@)", report.wipeDetail)
+            if let problem = report.wipeProblem {
+                NSLog(
+                    "Lexime: An earlier history wipe is still incomplete (%@; %@)",
+                    problem, stateDetail() + degraded)
             } else if report.wipeResumed {
                 NSLog("Lexime: Finished a history wipe an earlier session left incomplete")
             }
@@ -236,7 +237,7 @@ final class EngineContainer {
                     dataLossSuspected: report.dataLossSuspected,
                     detail: quarantineDetail,
                     deletionDetail: deletionDetail,
-                    incompleteWipe: report.wipeIncomplete ? report.wipeDetail : nil))
+                    incompleteWipe: report.wipeProblem))
             // No ack here. `bootstrap()` runs on every process launch,
             // including the short-lived IMKit probe launches this controller
             // already designs around — none of which ever render a menu. Acking

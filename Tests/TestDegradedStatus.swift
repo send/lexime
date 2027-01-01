@@ -70,7 +70,8 @@ func testDegradedStatus() {
     // the branch chain's masking case: routing it through the chain would let
     // dataLossSuspected swallow it, and no assertion over `rows` could see it.
     let coexisting = EngineContainer.historyFailures(
-        deletionLost: true, dataLossSuspected: true, detail: "d", deletionDetail: "x")
+        deletionLost: true, dataLossSuspected: true, detail: "d", deletionDetail: "x",
+        incompleteWipe: nil)
     assertEqual(coexisting.count, 2, "a quarantine must not mask the lost deletion")
     assertTrue(
         coexisting.contains {
@@ -79,13 +80,15 @@ func testDegradedStatus() {
         "the lost deletion is one of them")
     assertEqual(
         EngineContainer.historyFailures(
-            deletionLost: false, dataLossSuspected: true, detail: "d", deletionDetail: "x"
+            deletionLost: false, dataLossSuspected: true, detail: "d", deletionDetail: "x",
+            incompleteWipe: nil
         ).count,
         1,
         "a quarantine alone is one row")
     assertTrue(
         EngineContainer.historyFailures(
-            deletionLost: false, dataLossSuspected: false, detail: "d", deletionDetail: "x"
+            deletionLost: false, dataLossSuspected: false, detail: "d", deletionDetail: "x",
+            incompleteWipe: nil
         ).isEmpty,
         "a clean start reports nothing")
 

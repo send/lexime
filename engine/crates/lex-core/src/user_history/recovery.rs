@@ -561,16 +561,18 @@ pub fn open_recovering(
             || (finishing_wipe
                 && matches!(breach, deletion_marker::DeletionBreach::Unflushed { .. }))
         {
-            // An unfinished wipe first: a deletion made while one is pending
-            // has no frame and can only be `Lost`, so an `Unflushed` predates
-            // the wipe that erased what it was about.
+            // The second condition: a deletion made while a wipe is pending has
+            // no frame and can only be `Lost`, so an `Unflushed` predates the
+            // wipe that erased what it was about. The seq usually says so
+            // already; this does not lean on it, because the mark is the claim
+            // and the seq is only as good as what the wipe could read.
             //
-            // Otherwise, a durable checkpoint contains the deletion's effect, so it is
-            // persisted. Either a crash landed between a successful `save()`
+            // The first: a durable checkpoint contains the deletion's effect, so
+            // it is persisted. Either a crash landed between a successful `save()`
             // and the unlink that follows it, or the migration above just wrote
             // the covering checkpoint. Retracting is sound because the evidence
             // is a checkpoint on disk.
-            info!("an unpersisted-deletion marker is covered by a durable checkpoint");
+            info!("an unpersisted-deletion marker is settled by the durable checkpoint");
             marker_retraction_stuck = !deletion_marker::remove(checkpoint_path);
             if marker_retraction_stuck {
                 report.marker_on_disk = observed.state();
@@ -686,11 +688,9 @@ pub fn open_recovering(
     // recording a path, and that case still needs an early re-checkpoint.
     // frames_skipped: every skipped frame is already covered by the
     // checkpoint, so the whole file is truncation-eligible — this is the
-    // residue of a crash between checkpoint write and truncation, or of a
-    // clear whose truncation failed. The latter makes this a privacy
-    // backstop: a clear's leftover input strings are scrubbed on the next
-    // startup even if the post-clear heal never ran (e.g. the reset flow
-    // restarts the process immediately).
+    // residue of a crash between checkpoint write and truncation. (An
+    // interrupted clear never gets here: its mark keeps the WAL unread, and
+    // §3c erases it.)
     // replayed_deletion: the delete-residue counterpart of frames_skipped.
     // A crash between a Tombstone append and its async scrub leaves the
     // deleted strings in the old checkpoint (and earlier frames); on restart
