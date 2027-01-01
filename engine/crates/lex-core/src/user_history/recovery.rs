@@ -42,11 +42,11 @@ use std::path::{Path, PathBuf};
 
 use tracing::{info, warn};
 
-use crate::persist;
+use crate::persist::{self, Found};
 
 use super::commit_log;
 use super::deletion_marker;
-use super::persistence::{load_checkpoint, CheckpointLoaded};
+use super::persistence::{load_own_checkpoint, CheckpointLoaded};
 use super::wal::{
     classify_wal, legacy_valid_prefix, scan_legacy, scan_v2, wal_path_for, HistoryWal, WalFormat,
     WAL_HEADER_LEN,
@@ -285,7 +285,7 @@ pub fn open_recovering(
     // --- 1. checkpoint ---
     // `migrate` = v1-format data seen (v1 checkpoint and/or headerless WAL);
     // committed below by writing a v2 checkpoint, then reinitializing the WAL.
-    let (mut history, cp_is_v2, mut migrate) = match load_checkpoint(checkpoint_path)? {
+    let (mut history, cp_is_v2, mut migrate) = match load_own_checkpoint(checkpoint_path)? {
         CheckpointLoaded::V2(h) => (h, true, false),
         CheckpointLoaded::V1(h) => (h, false, true),
         CheckpointLoaded::Missing => {
@@ -327,19 +327,27 @@ pub fn open_recovering(
     // freezes appends (see `apply_records`).
     let marker = deletion_marker::read(checkpoint_path);
     let mut legacy_wal_consumed = false;
-    let wal_bytes = if finishing_wipe {
+    let wal_found = if finishing_wipe {
         // Not read: §3c erases the file whatever it holds.
-        Err(io::ErrorKind::NotFound.into())
+        Found::Missing
     } else {
-        fs::read(&wal_path)
+        persist::read_regular(&wal_path)?
     };
-    match wal_bytes {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+    match wal_found {
+        Found::Missing => {
             report.wal_state = WalState::Missing;
             wal.adopt_empty(history.applied_seq());
         }
-        Err(e) => return Err(e),
-        Ok(data) => {
+        Found::NotRegular(e) => {
+            // The name is freed, so the next append starts a fresh WAL there.
+            warn!("user history WAL cannot be read ({e}); quarantining");
+            report.wal_state = WalState::Quarantined;
+            wal.adopt_empty(history.applied_seq());
+            if !quarantine(&wal_path, &mut report.quarantined_paths) {
+                wal.freeze();
+            }
+        }
+        Found::Bytes(data) => {
             match classify_wal(&data) {
                 WalFormat::Stub => {
                     // 0-7 bytes: normal residue of a crash during WAL truncation.
@@ -649,7 +657,11 @@ pub fn open_recovering(
     // After the marker, so that a crash in between leaves the mark and not a
     // stale claim the next, unmarked start would report.
     if finishing_wipe {
-        let left = wipe::erase_rest(&mut wal, commit_log::erase_file(checkpoint_path));
+        let left = wipe::erase_rest(
+            &mut wal,
+            Leftovers::default(),
+            commit_log::erase_file(checkpoint_path),
+        );
         report.wal_state = if wal.is_frozen() {
             WalState::RepairFailed
         } else {
@@ -882,7 +894,11 @@ fn quarantine(path: &Path, quarantined: &mut Vec<PathBuf>) -> bool {
 /// precondition was tried and reverted — see the AGENTS.md settled note.
 fn backup_v1_checkpoint(checkpoint_path: &Path) {
     let dest = v1_backup_path(checkpoint_path);
-    let written = fs::read(checkpoint_path).and_then(|bytes| persist::write_atomic(&dest, &bytes));
+    let written = match persist::read_regular(checkpoint_path) {
+        Ok(Found::Bytes(bytes)) => persist::write_atomic(&dest, &bytes),
+        Ok(Found::Missing) => Err(io::ErrorKind::NotFound.into()),
+        Ok(Found::NotRegular(e)) | Err(e) => Err(e),
+    };
     if let Err(e) = written {
         warn!("v1 checkpoint backup failed ({e}); continuing migration");
     }

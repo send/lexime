@@ -255,12 +255,19 @@ what a generic reviewer misses:
   diagnostics stop without a user-visible sign until the next clear, and a WAL
   that stays a link stays frozen, so each commit is persisted by a full
   background checkpoint (coalesced, never a retry loop). A WAL
-  that is not a regular file is **not** re-created automatically (a full wipe
-  is the exception: it unlinks a WAL it cannot empty or read back); revisit when
-  (a) a real instance turns up, or (b) a design that diverts non-regular files
-  at startup into quarantine is taken up (#441). Startup *reads* of the
-  checkpoint and WAL are out of scope (#441): refusing alone would break
-  SPEC's "startup succeeds in any file state";
+  that stops being a regular file while the engine runs is **not** re-created
+  before the next start (a full wipe is the exception: it unlinks a WAL it
+  cannot empty or read back); revisit when a real instance turns up. Startup
+  *reads* of the checkpoint and WAL go through the same resolution
+  (`read_regular`, #441), and what they refuse is quarantined like corruption,
+  because refusing alone would break SPEC's "startup succeeds in any file
+  state": a link is moved aside, its target never read, and a deliberately
+  linked checkpoint therefore starts empty, with the quarantine row. `lextool`
+  still follows a link, the path being the user's own argument. The **user
+  dictionary** differs on purpose: it may be linked deliberately, so the link is
+  followed (`read_through_links`) and only what is not a file at the end of it is
+  refused, as an `Err` and not a quarantine — it holds no words to lose, and
+  moving it would move the user's link;
   promotion of an `Unflushed{seq}` witness to `Lost` is **mandatory, not an
   optimization** — a seq is a position within one WAL file, not an epoch, and
   the witness test `seq > applied_seq` is an *inequality over a high water

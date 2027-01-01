@@ -2888,8 +2888,8 @@ fn a_symlinked_wal_that_needs_tail_repair_is_not_written_through() {
     let bytes = fs::read(&target).unwrap();
 
     let (_, wal, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
-    assert_eq!(report.wal_state, WalState::RepairFailed);
-    assert!(wal.is_frozen());
+    assert_eq!(report.wal_state, WalState::Quarantined);
+    assert!(!wal.is_frozen(), "the name is free for a fresh WAL");
     assert_eq!(
         fs::read(&target).unwrap(),
         bytes,
@@ -3197,4 +3197,108 @@ fn t12_what_it_could_not_erase_is_left_to_the_next_start() {
     assert!(is_marked(&f));
     let wipe = wipe_of(&f).expect("the next start goes on with it");
     assert!(wipe.finished && wipe.problem.is_none());
+}
+
+// --- T13: startup reads only regular files (#441) ---
+
+/// Put something that is not a regular file at `path`, where a usable file
+/// was, and return where that file went.
+fn displace(path: &Path, kind: &str) -> PathBuf {
+    let elsewhere = path.with_file_name("elsewhere");
+    fs::rename(path, &elsewhere).unwrap();
+    match kind {
+        "link" => std::os::unix::fs::symlink(&elsewhere, path).unwrap(),
+        "loop" => std::os::unix::fs::symlink(path, path).unwrap(),
+        "dangling" => std::os::unix::fs::symlink(path.with_file_name("gone"), path).unwrap(),
+        "dir" => fs::create_dir(path).unwrap(),
+        "fifo" => {
+            let made = std::process::Command::new("mkfifo").arg(path).status();
+            assert!(made.unwrap().success());
+        }
+        _ => unreachable!(),
+    }
+    elsewhere
+}
+
+/// `open_recovering`, failing instead of hanging the suite if it waits.
+fn open_in_time(cp: &Path) -> (UserHistory, HistoryWal, super::recovery::OpenReport) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cp = cp.to_path_buf();
+    std::thread::spawn(move || tx.send(open_recovering(&cp, super::now_epoch())));
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .expect("the start is waiting on a file")
+        .unwrap()
+}
+
+#[test]
+fn t13_what_is_not_a_regular_file_is_quarantined_at_startup() {
+    for kind in ["link", "loop", "dangling", "dir", "fifo"] {
+        for is_cp in [true, false] {
+            let f = fx();
+            let mut h = UserHistory::new();
+            h.record_at(&seg(A), T0);
+            h.save(&f.cp).unwrap();
+            wal_frames(&f, &[B]);
+            let name = if is_cp { &f.cp } else { &f.wal };
+            let elsewhere = displace(name, kind);
+            let bytes = fs::read(&elsewhere).unwrap();
+
+            let (h, mut wal, report) = open_in_time(&f.cp);
+            let case = format!("{kind}, checkpoint: {is_cp}");
+            assert!(report.data_loss_suspected(), "{case}");
+            assert_eq!(report.quarantined_paths.len(), 1, "{case}");
+            assert!(fs::symlink_metadata(&report.quarantined_paths[0]).is_ok());
+            assert!(fs::symlink_metadata(name).is_err(), "{case}: name freed");
+            assert_eq!(fs::read(&elsewhere).unwrap(), bytes, "{case}");
+            if is_cp {
+                assert_eq!(report.checkpoint_state, CheckpointState::Quarantined);
+                assert_contents(&h, &[B], &[A]);
+            } else {
+                assert_eq!(report.wal_state, WalState::Quarantined);
+                assert_contents(&h, &[A], &[B]);
+            }
+            // Learning goes on, into a file of its own.
+            wal.append(&seg(C), T0).unwrap();
+            drop(wal);
+            let (h, _, _) = open_in_time(&f.cp);
+            assert!(present(&h, C), "{case}");
+        }
+    }
+}
+
+#[test]
+fn t13_a_wipe_over_a_linked_checkpoint_says_the_target_remains() {
+    let f = fx();
+    build_v2_state(&f, false);
+    let target = displace(&f.cp, "link");
+    let bytes = fs::read(&target).unwrap();
+    let outcome = super::wipe::erase_unopened(&f.cp).unwrap();
+    assert!(outcome.finished);
+    assert!(outcome.problem.unwrap().contains("user_history.lxud (link"));
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert!(super::wipe::erase_unopened(&f.cp)
+        .unwrap()
+        .problem
+        .is_none());
+}
+
+#[test]
+fn t13_rotation_drops_old_links_and_empty_directories() {
+    let f = fx();
+    let old = |n: u32| {
+        f.cp.with_file_name(format!("user_history.lxud.corrupt-{n}"))
+    };
+    let target = f.cp.with_file_name("elsewhere");
+    fs::write(&target, b"kept").unwrap();
+    std::os::unix::fs::symlink(&target, old(1)).unwrap();
+    fs::create_dir(old(2)).unwrap();
+    for n in 3..6 {
+        fs::write(old(n), b"x").unwrap();
+    }
+    crate::persist::rotate_quarantined(&f.cp, 3);
+    for n in 1..3 {
+        assert!(fs::symlink_metadata(old(n)).is_err(), "{n}");
+    }
+    assert!((3..6).all(|n| old(n).exists()));
+    assert_eq!(fs::read(&target).unwrap(), b"kept");
 }
