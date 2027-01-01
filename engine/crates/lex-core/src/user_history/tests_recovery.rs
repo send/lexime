@@ -3224,7 +3224,9 @@ fn displace(path: &Path, kind: &str) -> PathBuf {
 fn open_in_time(cp: &Path) -> (UserHistory, HistoryWal, super::recovery::OpenReport) {
     let (tx, rx) = std::sync::mpsc::channel();
     let cp = cp.to_path_buf();
-    std::thread::spawn(move || tx.send(open_recovering(&cp, super::now_epoch())));
+    std::thread::spawn(move || {
+        let _ = tx.send(open_recovering(&cp, super::now_epoch()));
+    });
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .expect("the start is waiting on a file")
         .unwrap()

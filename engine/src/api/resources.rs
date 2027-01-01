@@ -1300,7 +1300,8 @@ impl LexUserHistory {
         let seq = wal
             .last_appended_seq()
             .max(read_recover(&self.inner).applied_seq());
-        let replaced = wipe::commit(wal.checkpoint_path(), &UserHistory::wiped(seq))?;
+        let empty = UserHistory::wiped(seq);
+        let replaced = wipe::commit(wal.checkpoint_path(), &empty)?;
 
         // Consumed only after the commit point: the wipe supersedes every
         // scrub request posted so far.
