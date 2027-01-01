@@ -37,8 +37,9 @@ enum EngineInitFailure {
     /// `EngineControlService.retractRowIfSettled()`.
     case historyDeletionLost(detail: String)
     /// A full wipe from an earlier session stopped partway and this startup
-    /// could not finish it: files holding input the user asked to erase are
-    /// still on disk. Nothing retries it before the next start, so it latches;
+    /// could not finish it: files holding input the user asked to erase may
+    /// still be on disk (or only the record that it finished could not be
+    /// saved; `detail` says which). Nothing retries it before the next start, so it latches;
     /// wiping again with success retires it.
     case historyWipeIncomplete(detail: String)
     /// Custom settings.toml exists but failed to parse (defaults in effect).

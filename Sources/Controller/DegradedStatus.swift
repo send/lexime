@@ -105,8 +105,8 @@ enum DegradedStatus {
                 comment: "Degraded status: a deletion from a previous session never reached disk")
         case .historyWipeIncomplete:
             return NSLocalizedString(
-                "⚠️ 前回の初期化で消せなかったファイルがあります（入力の記録が残っている可能性があります）",
-                comment: "Degraded status: an earlier full wipe left files behind")
+                "⚠️ 前回の初期化が完了していません（入力の記録が残っている可能性があります）",
+                comment: "Degraded status: an earlier full wipe is not complete")
         case .customSettings:
             return NSLocalizedString(
                 "⚠️ 設定ファイルの読み込みに失敗（デフォルト設定で動作中）",

@@ -391,6 +391,10 @@ pub struct LexHistoryOpenReport {
     /// startup facts: nothing retries it before the next start or the next
     /// `clear`.
     pub wipe_problem: Option<String>,
+    /// WAL and commit-log appends are off for this session because of a wipe;
+    /// learning reaches only the checkpoint. Log-only: commit-log lines missing
+    /// from a session are otherwise unexplained.
+    pub wipe_suspends_appends: bool,
     pub frames_replayed: u64,
     pub frames_skipped: u64,
     pub quarantined_paths: Vec<String>,
@@ -422,6 +426,7 @@ impl From<&OpenReport> for LexHistoryOpenReport {
             deletion_lost: r.deletion_lost,
             wipe_resumed: r.wipe.is_some(),
             wipe_problem: r.wipe.as_ref().and_then(|w| w.problem.clone()),
+            wipe_suspends_appends: r.wipe.as_ref().is_some_and(|w| w.appends_suspended),
             frames_replayed: r.frames_replayed,
             frames_skipped: r.frames_skipped,
             // Lossy on purpose: display-only, and a non-UTF-8 path must not
@@ -2123,6 +2128,7 @@ mod tests {
         let hist = open_hist(&cp);
         assert!(hist.open_report().wipe_resumed);
         assert!(hist.open_report().wipe_problem.is_none());
+        assert!(!hist.open_report().wipe_suspends_appends);
         assert!(!artifact.exists());
         assert!(!marked(&cp));
         assert!(learned(&hist, "きょう").is_empty());
@@ -2147,6 +2153,7 @@ mod tests {
         };
         let report = hist.open_report();
         assert!(report.wipe_problem.is_some() && !report.clean);
+        assert!(report.wipe_suspends_appends);
         hist.apply_records(&[committed("あす", "明日")]);
         let _gate = hist.lock_gate();
         assert_nothing_appended(&hist, &cp);

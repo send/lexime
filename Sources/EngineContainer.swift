@@ -204,12 +204,15 @@ final class EngineContainer {
             }
             // A line of its own for the same reason: independent of the chain
             // below, and the one place the file names are shown.
+            if report.wipeSuspendsAppends {
+                degraded += " appends=suspended(wipe; no WAL or commit-log this session)"
+            }
             if let problem = report.wipeProblem {
                 NSLog(
                     "Lexime: An earlier history wipe is still incomplete (%@; %@)",
                     problem, stateDetail() + degraded)
             } else if report.wipeResumed {
-                NSLog("Lexime: Finished a history wipe an earlier session left incomplete")
+                NSLog("Lexime: Finished a history wipe an earlier session left incomplete\(degraded)")
             }
             var quarantineDetail = ""
             if report.dataLossSuspected {
