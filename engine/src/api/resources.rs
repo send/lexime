@@ -2238,6 +2238,40 @@ mod tests {
     }
 
     #[test]
+    fn test_clear_posts_a_compaction_only_for_what_one_can_fix() {
+        let started = |hist: &LexUserHistory| hist.compact_threads.load(Ordering::SeqCst);
+        let dir = tempfile::tempdir().unwrap();
+
+        // A leftover no compaction touches.
+        let cp = dir.path().join("leftover").join("history.lxud");
+        std::fs::create_dir(cp.parent().unwrap()).unwrap();
+        let hist = open_hist(&cp);
+        occupy(&cp.with_file_name("history.lxud.corrupt-1"));
+        assert!(hist.clear_impl().is_err());
+        assert_eq!(started(&hist), 0);
+
+        // A WAL that could be neither truncated nor removed.
+        let cp = dir.path().join("frozen").join("history.lxud");
+        std::fs::create_dir(cp.parent().unwrap()).unwrap();
+        let hist = open_hist(&cp);
+        let wal_path = lock_recover(&hist.wal).wal_path().to_path_buf();
+        let _ = std::fs::remove_file(&wal_path);
+        occupy(&wal_path);
+        assert!(hist.clear_impl().is_err());
+        assert_eq!(started(&hist), 1);
+
+        // A deletion marker that could not be removed: not a failed wipe.
+        let cp = dir.path().join("marker").join("history.lxud");
+        std::fs::create_dir(cp.parent().unwrap()).unwrap();
+        let hist = hist_with_io_reporting(&cp, FaultyIo::default().boxed(), true);
+        let marker = cp.with_file_name("history.lxud.deletion-pending");
+        std::fs::remove_file(&marker).unwrap();
+        occupy(&marker);
+        hist.clear_impl().unwrap();
+        assert_eq!(started(&hist), 1);
+    }
+
+    #[test]
     fn test_clear_never_lowers_the_covered_seq() {
         // A compaction leaves the WAL reporting no frames at all.
         let dir = tempfile::tempdir().unwrap();
