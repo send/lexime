@@ -76,7 +76,8 @@ impl<'a> FeaturePricer<'a> {
 /// search-quality parameters:
 ///
 /// - **Length variance**: penalises uneven segment splits so that more uniform
-///   segmentations are preferred when Viterbi costs are close
+///   segmentations are preferred when Viterbi costs are close. A word longer
+///   than 7 characters counts as 7, which bounds the term
 /// - **Script cost**: penalises katakana / Latin surfaces and rewards mixed-script
 ///   (kanji+kana) surfaces — a ranking preference that doesn't affect search quality
 /// - **Te-form kanji**: penalises a kanji segment right after a て/で function word
@@ -386,6 +387,41 @@ mod tests {
             paths[0].viterbi_cost,
             paths[1].viterbi_cost
         );
+    }
+
+    /// #410: a long word counts as 7 characters, so the term alone never
+    /// exceeds the admission window, while the short words still tell paths
+    /// apart.
+    #[test]
+    fn length_variance_clamps_long_words() {
+        // The term of a path whose content words have these reading lengths,
+        // a particle after the first.
+        let conn = conn_with_roles_and_fw(vec![0u8, 0, 1], 2, 2);
+        let pricer = FeaturePricer::new(Some(&conn), None);
+        let term = |lengths: &[usize]| {
+            let mut segments: Vec<RichSegment> = lengths
+                .iter()
+                .map(|&n| seg(&"あ".repeat(n), "語", 1))
+                .collect();
+            segments.insert(1, seg("が", "が", 2));
+            pricer.parts(&path(segments, 100)).1
+        };
+        let weight = settings().reranker.length_variance_weight;
+        // L and 2: weight * (L - 2)² / 4 up to 7, the same from there on.
+        assert_eq!(term(&[6, 2]), weight * 16 / 4);
+        assert_eq!(term(&[7, 2]), weight * 25 / 4);
+        assert_eq!(term(&[8, 2]), term(&[7, 2]));
+        assert_eq!(term(&[16, 2]), term(&[7, 2]));
+        // 7 is the largest such length inside the window, and no number of
+        // words takes the term further.
+        let window = settings().candidates.max_cost_gap;
+        assert!(term(&[16, 2]) <= window);
+        assert!(weight * 36 / 4 > window, "8 characters would not fit");
+        assert!(term(&[16, 16, 2, 2]) <= term(&[16, 2]));
+        assert!(term(&[16, 2, 2]) <= term(&[16, 2]));
+        // 発表した / 発表下 after a long word: the extra 2-character noun
+        // still costs more.
+        assert!(term(&[12, 5, 2]) > term(&[12, 5]));
     }
 
     #[test]

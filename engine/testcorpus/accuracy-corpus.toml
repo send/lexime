@@ -1479,3 +1479,59 @@ expected = "テラフロップス"
 category = "regression"
 tags = ["unit-symbol"]
 note = "到達 (PR2b): 単位の日本語名 (unit-names.tsv、名詞,一般、cost = 導出値) が単独の読みで top-1"
+
+[[cases]]
+reading = "とうきょうだいがくしゅっぱんかいがいった"
+expected = "東京大学出版会が言った"
+category = "regression"
+tags = ["length-variance"]
+note = "長い辞書語 + 後続: length variance で 7 文字を超える語を 7 文字と数えて直る。修正前の top-1 は 東京大学出版会が居った"
+issue = "#410"
+
+[[cases]]
+reading = "きかいがくしゅうしゅほうについてしらべる"
+expected = "機械学習手法について調べる"
+category = "regression"
+tags = ["length-variance"]
+note = "長い辞書語 + 後続: length variance で 7 文字を超える語を 7 文字と数えて直る。修正前の top-1 は 機械学習主砲について調べる"
+issue = "#410"
+
+[[cases]]
+reading = "だいちょうないしきょうがある"
+expected = "大腸内視鏡がある"
+category = "regression"
+tags = ["length-variance"]
+note = "長い辞書語 + 後続: length variance で 7 文字を超える語を 7 文字と数えて直る。修正前の top-1 は 台帳内視鏡がある"
+issue = "#410"
+
+[[cases]]
+reading = "かんきょういいんかいをつかう"
+expected = "環境委員会を使う"
+category = "regression"
+tags = ["length-variance"]
+note = "長い辞書語 + 後続: length variance で 7 文字を超える語を 7 文字と数えて直る。修正前の top-1 は 艦橋委員会を使う"
+issue = "#410"
+
+[[cases]]
+reading = "けいざいさんぎょうしょうがはっぴょうした"
+expected = "経済産業省が発表した"
+category = "regression"
+tags = ["length-variance"]
+note = "ガード: 長い語のある文でも length variance の項が短い誤分節 (発表下) を抑える。修正前から正しい"
+issue = "#410"
+
+[[cases]]
+reading = "こうせいろうどうしょうがせつめいした"
+expected = "厚生労働省が説明した"
+category = "regression"
+tags = ["length-variance"]
+note = "ガード: 長い語のある文でも length variance の項が短い誤分節 (説明下) を抑える。修正前から正しい"
+issue = "#410"
+
+[[cases]]
+reading = "ぷろぐらみんぐげんごとおぺれーてぃんぐしすてむをせつめいしない"
+expected = "プログラミング言語とオペレーティングシステムを説明しない"
+category = "regression"
+tags = ["length-variance"]
+note = "ガード: 長い語のある文でも length variance の項が短い誤分節 (説明市内) を抑える。修正前から正しい"
+issue = "#410"

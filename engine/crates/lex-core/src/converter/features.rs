@@ -10,13 +10,30 @@ use crate::unicode::is_kanji;
 use super::cost::segment_script;
 use super::viterbi::{RichSegment, ScoredPath};
 
+/// The longest reading, in characters, the length variance tells apart: a
+/// longer content word counts as this long. Without it the term grows with the
+/// square of a word's length, and past 7 it alone could exceed the default
+/// cost-gap admission window (8000), so a path keeping a long dictionary word
+/// whole dropped off the list (#410).
+///
+/// 7 is the largest length that keeps the term inside the window: counted
+/// lengths are then 2 to 7, a variance of at most 6.25 however many words, 6250
+/// at the shipped weight (a test pins the relation). 6 did as well on the long
+/// words and moved more of the everyday input.
+///
+/// The lengths are clamped, not the term: under a capped term every path with
+/// a long word costs the cap, and the term no longer holds back a short
+/// mis-segmentation elsewhere on the path (発表した → 発表下).
+const LENGTH_VARIANCE_MAX_CHARS: i64 = 7;
+
 /// Raw features extracted from a single conversion path.
 /// All values are in "raw" units — weights convert them to cost adjustments.
 #[derive(Debug, Clone, Default)]
 pub struct PathFeatures {
     /// Length variance of content-word segments (integer-scaled).
     /// Computed as N × Σlen² - (Σlen)², where N and len exclude FW and
-    /// single-char segments. 0 means uniform. Divide by N² for true variance.
+    /// single-char segments and len stops at [`LENGTH_VARIANCE_MAX_CHARS`].
+    /// 0 means uniform. Divide by N² for true variance.
     pub length_variance_raw: i64,
     /// Number of content-word segments used in variance calculation.
     pub length_variance_n: i64,
@@ -244,7 +261,7 @@ impl FeatureConfig<'_> {
             .filter_map(|s| {
                 let len = s.reading.chars().count() as i64;
                 if len > 1 && !self.conn.is_some_and(|c| c.is_function_word(s.left_id)) {
-                    Some(len)
+                    Some(len.min(LENGTH_VARIANCE_MAX_CHARS))
                 } else {
                     None
                 }

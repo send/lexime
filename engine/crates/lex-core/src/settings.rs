@@ -190,9 +190,10 @@ pub const DEFAULT_HALF_LIFE_HOURS: f64 = 168.0;
 ///
 /// The largest power of ten the tightest product holds: a history entry's
 /// `frequency` (u32) times `boost_per_use`. A path's sums stay far inside i64
-/// too; the largest, the length-variance term, is at most `chars³ / 2` times
-/// its weight, which fits up to about 2600 characters. Typed kana is flushed
-/// at about 100 bytes; the inputs that skip that check do not come near 2600.
+/// too; the largest, the length-variance term, is at most `2 * chars²` times
+/// its weight (it counts a word as at most 7 characters), which fits up to
+/// about 60000 characters. Typed kana is flushed at about 100 bytes; the
+/// inputs that skip that check do not come near that.
 /// Word and connection costs are i16, so at the bound a knob already outweighs
 /// everything else and clamping to it changes no intent.
 pub const MAX_COST_KNOB: i64 = 1_000_000_000;

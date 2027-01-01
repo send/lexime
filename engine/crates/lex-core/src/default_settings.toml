@@ -25,6 +25,8 @@ latin_penalty = 20000
 unknown_word_cost = 10000
 
 [reranker]
+# On the variance of the content words' reading lengths, a word longer than 7
+# characters counted as 7.
 length_variance_weight = 1000
 te_form_kanji_penalty = 2000
 single_char_kanji_penalty = 0
