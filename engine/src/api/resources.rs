@@ -1301,7 +1301,7 @@ impl LexUserHistory {
             .last_appended_seq()
             .max(read_recover(&self.inner).applied_seq());
         let empty = UserHistory::wiped(seq);
-        empty.save(wal.checkpoint_path())?;
+        let replaced = wipe::commit(wal.checkpoint_path(), &empty)?;
 
         // Consumed only after the commit point: the wipe supersedes every
         // scrub request posted so far.
@@ -1375,7 +1375,7 @@ impl LexUserHistory {
             wipe::suspend_appends(&mut wal, &mut commit_log, true);
             commit_log.wipe(&wal)
         };
-        let left = wipe::erase_rest(&mut wal, log_left);
+        let left = wipe::erase_rest(&mut wal, replaced, log_left);
 
         // The mark leaves the disk first and memory second: were the save to
         // fail after memory had forgotten it, the next compaction would write
@@ -2390,6 +2390,25 @@ mod tests {
         hist.apply_records(&[committed("あす", "明日")]);
         assert!(std::fs::symlink_metadata(&wal_path).unwrap().is_file());
         assert!(commit_log_path(&cp).exists());
+    }
+
+    #[test]
+    fn test_clear_reports_a_checkpoint_that_became_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+        hist.apply_records(&[committed("きょう", "今日")]);
+        hist.run_compact();
+        let target = dir.path().join("elsewhere");
+        std::fs::rename(&cp, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &cp).unwrap();
+
+        let Err(LexError::Io { msg }) = hist.clear_impl() else {
+            panic!("the link's target still holds the history");
+        };
+        assert!(msg.contains("history.lxud (link target kept)"), "{msg}");
+        assert!(!marked(&cp), "another attempt could not get further");
+        hist.clear_impl().unwrap();
     }
 
     #[test]

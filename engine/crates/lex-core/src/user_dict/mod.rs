@@ -181,12 +181,15 @@ impl UserDictionary {
     /// is returned, so corruption never permanently disables user-word
     /// registration (the pre-hardening path threw, leaving the corrupt file in
     /// place to re-throw every startup — registered words lost forever). `Err`
-    /// is reserved for environmental read failures (EACCES etc.): visible
-    /// degradation, not a silent stop. Quarantine-rename failure is **not** an
+    /// is reserved for environmental read failures (EACCES etc.) and a name that
+    /// leads to no regular file: visible degradation, not a silent stop. Quarantine-rename failure is **not** an
     /// `Err` — an empty usable dictionary is still returned and the next `save`
     /// overwrites the file; the report still flags the loss.
     pub fn open_recovering(path: &Path) -> Result<(Self, UserDictOpenReport), io::Error> {
-        match fs::read(path) {
+        // Links are followed: this file may be linked on purpose. What is not a
+        // file at the end of them is an error, not something to quarantine: it
+        // holds no words, and it is not ours to move.
+        match crate::persist::read_through_links(path) {
             Ok(bytes) => match Self::from_bytes(&bytes) {
                 Ok(dict) => Ok((dict, UserDictOpenReport::default())),
                 Err(e) => {

@@ -30,7 +30,7 @@ use std::path::Path;
 
 use bincode::Options as _;
 
-use crate::persist::{bincode_reader, bincode_reader_v1, write_atomic};
+use crate::persist::{bincode_reader, bincode_reader_v1, read_regular, write_atomic, Found};
 
 use super::{BigramRecord, HistoryEntry, UnigramRecord, UserHistory, UserHistoryData};
 
@@ -55,33 +55,45 @@ pub(super) enum CheckpointLoaded {
     Corrupt(io::Error),
 }
 
+/// For offline tools: reads whatever the given path leads to.
 pub(super) fn load_checkpoint(path: &Path) -> io::Result<CheckpointLoaded> {
-    let bytes = match fs::read(path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(CheckpointLoaded::Missing),
-        Err(e) => return Err(e),
-    };
+    match fs::read(path) {
+        Ok(bytes) => Ok(decode_checkpoint(&bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(CheckpointLoaded::Missing),
+        Err(e) => Err(e),
+    }
+}
+
+/// For the engine's start: a name that is not a regular file is `Corrupt`, to
+/// be quarantined like bytes nobody can read.
+pub(super) fn load_own_checkpoint(path: &Path) -> io::Result<CheckpointLoaded> {
+    Ok(match read_regular(path)? {
+        Found::Bytes(bytes) => decode_checkpoint(&bytes),
+        Found::Missing => CheckpointLoaded::Missing,
+        Found::NotRegular(e) => CheckpointLoaded::Corrupt(e),
+    })
+}
+
+fn decode_checkpoint(bytes: &[u8]) -> CheckpointLoaded {
     if bytes.len() < 5 {
-        return Ok(CheckpointLoaded::Corrupt(invalid("too short")));
+        return CheckpointLoaded::Corrupt(invalid("too short"));
     }
     if &bytes[0..4] != MAGIC {
-        return Ok(CheckpointLoaded::Corrupt(invalid("bad magic")));
+        return CheckpointLoaded::Corrupt(invalid("bad magic"));
     }
     match bytes[4] {
-        VERSION_V1 => match UserHistory::from_bytes_v1(&bytes) {
-            Ok(h) => Ok(CheckpointLoaded::V1(h)),
-            Err(e) => Ok(CheckpointLoaded::Corrupt(e)),
+        VERSION_V1 => match UserHistory::from_bytes_v1(bytes) {
+            Ok(h) => CheckpointLoaded::V1(h),
+            Err(e) => CheckpointLoaded::Corrupt(e),
         },
-        VERSION => match UserHistory::from_bytes_v2(&bytes) {
-            Ok(h) => Ok(CheckpointLoaded::V2(h)),
-            Err(e) => Ok(CheckpointLoaded::Corrupt(e)),
+        VERSION => match UserHistory::from_bytes_v2(bytes) {
+            Ok(h) => CheckpointLoaded::V2(h),
+            Err(e) => CheckpointLoaded::Corrupt(e),
         },
         // Unknown versions are "corrupt" (quarantine + fallback), never a
         // hard error: the bytes are preserved by the rename, so a downgrade
         // can still rescue them (§7 version-bump policy).
-        v => Ok(CheckpointLoaded::Corrupt(invalid(format!(
-            "unsupported version {v}"
-        )))),
+        v => CheckpointLoaded::Corrupt(invalid(format!("unsupported version {v}"))),
     }
 }
 

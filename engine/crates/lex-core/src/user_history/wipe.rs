@@ -7,7 +7,8 @@
 //! the WAL. The checkpoint therefore carries a mark, `wipe_pending`, from the
 //! commit until all of that is gone. The protocol:
 //!
-//! 1. save the empty checkpoint **with** the mark — the commit point;
+//! 1. save the empty checkpoint **with** the mark — the commit point
+//!    ([`commit`]);
 //! 2. suspend WAL and commit-log appends ([`suspend_appends`]);
 //! 3. erase the files ([`erase_rest`]);
 //! 4. save the current state **without** the mark, then drop it from memory
@@ -141,10 +142,25 @@ pub fn suspend_appends(wal: &mut HistoryWal, commit_log: &mut CommitLog, suspend
     commit_log.set_suspended(suspended);
 }
 
-/// Erase every wipe target except the checkpoint. `commit_log` is the outcome
-/// of erasing the commit log, which comes first and which a live engine must do
-/// under that log's own lock; taking it as an argument keeps it from being
-/// forgotten.
+/// The commit point: save `empty` (from [`UserHistory::wiped`]) over the
+/// checkpoint. `Err` means nothing changed.
+///
+/// The save replaces a link at that name, and what the link led to keeps the
+/// old history. That is among the leftovers, like any other link's target.
+pub fn commit(checkpoint_path: &Path, empty: &UserHistory) -> io::Result<Leftovers> {
+    let was_link = std::fs::symlink_metadata(checkpoint_path).is_ok_and(|m| m.is_symlink());
+    empty.save(checkpoint_path)?;
+    let mut left = Leftovers::default();
+    if was_link {
+        left.note(checkpoint_path, Ok(Removed::Link));
+    }
+    Ok(left)
+}
+
+/// Erase every wipe target except the checkpoint. `so_far` is what the
+/// [`commit`] left. `commit_log` is the outcome of erasing the commit log, which
+/// comes first and which a live engine must do under that log's own lock; taking
+/// it as an argument keeps it from being forgotten.
 ///
 /// Every step runs whatever the earlier ones did: each file holds user text and
 /// they are independent of each other. The WAL goes last because it is the one
@@ -154,8 +170,9 @@ pub fn suspend_appends(wal: &mut HistoryWal, commit_log: &mut CommitLog, suspend
 /// The directory is fsynced at the end even when something is left, and only
 /// logged on failure: an unlink that rolls back after a crash puts the erased
 /// input back, but a failed fsync cannot be retried into success.
-pub fn erase_rest(wal: &mut HistoryWal, commit_log: Leftovers) -> Leftovers {
-    let mut left = commit_log;
+pub fn erase_rest(wal: &mut HistoryWal, so_far: Leftovers, commit_log: Leftovers) -> Leftovers {
+    let mut left = so_far;
+    left.merge(commit_log);
     left.merge(remove_recovery_artifacts(wal.checkpoint_path()));
     let erased = wal.erase();
     left.note(wal.wal_path(), erased);
@@ -224,7 +241,7 @@ pub fn erase_unopened(checkpoint_path: &Path) -> io::Result<WipeOutcome> {
     // build that does not know the mark would replay it, though, if the user
     // went back to one before the next start finished the wipe (SPEC §保存).
     let empty = UserHistory::wiped(0);
-    empty.save(checkpoint_path)?;
+    let replaced = commit(checkpoint_path, &empty)?;
     // Before the mark goes: an `Unflushed` left behind would outrank seq 0 at
     // the next start and report a deletion this wipe made moot. It holds no
     // user text, so a failure does not hold the wipe open.
@@ -232,7 +249,7 @@ pub fn erase_unopened(checkpoint_path: &Path) -> io::Result<WipeOutcome> {
         warn!("wipe: the deletion marker could not be removed; the next start may report it");
     }
     let mut wal = HistoryWal::new(checkpoint_path);
-    let left = erase_rest(&mut wal, commit_log::erase_file(checkpoint_path));
+    let left = erase_rest(&mut wal, replaced, commit_log::erase_file(checkpoint_path));
     Ok(settle(checkpoint_path, left, || {
         empty.to_bytes_wipe_finished()
     }))

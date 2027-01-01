@@ -623,8 +623,8 @@ impl HistoryWal {
             return Ok(Removed::Gone);
         };
         warn!("wipe: no empty, readable WAL ({truncate_err}); unlinking it instead");
-        // `truncate_to_header` dropped its handle before failing, so no later
-        // append can reach the unlinked inode.
+        // `truncate_to_header` keeps no handle, so no later append can reach
+        // the unlinked inode.
         match remove_name(&self.wal_path) {
             Ok(found @ (Removed::Gone | Removed::Link)) => {
                 self.note_emptied();

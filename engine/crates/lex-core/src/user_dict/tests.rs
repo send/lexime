@@ -276,3 +276,40 @@ fn open_recovering_rotates_quarantine() {
     }
     assert_eq!(corrupt_files(dir.path()).len(), QUARANTINE_KEEP);
 }
+
+/// `open_recovering` on another thread: `None` if it is still waiting after
+/// two seconds (the thread is left behind; the test process ends it).
+fn open_or_hang(
+    path: &std::path::Path,
+) -> Option<Result<(UserDictionary, UserDictOpenReport), io::Error>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_path_buf();
+    std::thread::spawn(move || tx.send(UserDictionary::open_recovering(&path)));
+    rx.recv_timeout(std::time::Duration::from_secs(2)).ok()
+}
+
+#[test]
+fn open_follows_a_link_but_does_not_wait_on_what_is_not_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(name);
+    let status = std::process::Command::new("mkfifo")
+        .arg(at("fifo"))
+        .status();
+    assert!(status.unwrap().success());
+    std::fs::create_dir(at("dir")).unwrap();
+    let dict = UserDictionary::new();
+    dict.register("しゅうじ", "週次");
+    dict.save(&at("file")).unwrap();
+    for (target, link) in [("fifo", "to-fifo"), ("file", "to-file")] {
+        std::os::unix::fs::symlink(at(target), at(link)).unwrap();
+    }
+
+    for name in ["fifo", "to-fifo", "dir"] {
+        let opened = open_or_hang(&at(name)).unwrap_or_else(|| panic!("{name}: still waiting"));
+        assert!(opened.is_err(), "{name}");
+        assert!(std::fs::symlink_metadata(at(name)).is_ok(), "{name} left");
+    }
+    let (dict, report) = open_or_hang(&at("to-file")).unwrap().unwrap();
+    assert_eq!(dict.lookup("しゅうじ").len(), 1);
+    assert!(!report.quarantined);
+}

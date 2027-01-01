@@ -20,7 +20,7 @@
 //! it is a leaf both stores depend on rather than a peer of either.
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bincode::Options as _;
@@ -250,6 +250,45 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
     regular_only(&mut opts, path)
 }
 
+/// What [`read_regular`] found at a name.
+pub(crate) enum Found {
+    Bytes(Vec<u8>),
+    Missing,
+    /// A link, a FIFO, a directory…: nothing was read.
+    NotRegular(io::Error),
+}
+
+/// Read a family file at startup without following a link or waiting on a FIFO.
+/// `Err` is environmental (EACCES etc.).
+///
+/// What refused the open is looked up by name afterwards rather than told from
+/// the errno, which differs by kind and platform. A substitution between the two
+/// only changes which of the two refusals is reported.
+pub(crate) fn read_regular(path: &Path) -> io::Result<Found> {
+    match open_regular(path).and_then(read_all) {
+        Ok(bytes) => Ok(Found::Bytes(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Found::Missing),
+        Err(e) => match fs::symlink_metadata(path) {
+            Ok(m) if !m.is_file() => Ok(Found::NotRegular(e)),
+            _ => Err(e),
+        },
+    }
+}
+
+/// Read `path`, following links, but refuse what is not a regular file at the
+/// end of them: reading a FIFO would wait for a writer. For a file the user may
+/// have linked on purpose.
+#[cfg(unix)]
+pub(crate) fn read_through_links(path: &Path) -> io::Result<Vec<u8>> {
+    open_checked(fs::OpenOptions::new().read(true), libc::O_NONBLOCK, path).and_then(read_all)
+}
+
+fn read_all(mut f: File) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Open through `opts` with the final component resolved exactly once, and
 /// reject anything that is not a regular file.
 ///
@@ -265,10 +304,15 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
 /// namespace, and a portable fallback would answer "no protection" silently.
 #[cfg(unix)]
 pub(crate) fn regular_only(opts: &mut fs::OpenOptions, path: &Path) -> io::Result<File> {
+    open_checked(opts, libc::O_NOFOLLOW | libc::O_NONBLOCK, path)
+}
+
+#[cfg(unix)]
+fn open_checked(opts: &mut fs::OpenOptions, flags: i32, path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
 
     let f = opts
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(flags)
         .open(path)
         .map_err(|e| named(path, e))?;
     if !f.metadata().map_err(|e| named(path, e))?.is_file() {
@@ -359,7 +403,9 @@ pub(crate) fn quarantine(path: &Path, ts: u64) -> Quarantine {
             format!(".corrupt-{ts}-{n}")
         };
         let dest = suffixed(path, &suffix);
-        if dest.exists() {
+        // Not `exists()`, which follows: a quarantined link may point nowhere,
+        // and the rename would replace it.
+        if fs::symlink_metadata(&dest).is_ok() {
             continue;
         }
         return match fs::rename(path, &dest) {
@@ -503,11 +549,15 @@ pub(crate) fn rotate_quarantined(path: &Path, keep: usize) {
         std::cmp::Reverse(key)
     });
     for old in &files[keep..] {
-        if let Err(e) = fs::remove_file(old) {
-            warn!(
+        match remove_name(old) {
+            Ok(Removed::Gone | Removed::Link) => {}
+            Ok(Removed::OccupiedDir) => {
+                warn!("old quarantined directory {} kept", old.display());
+            }
+            Err(e) => warn!(
                 "failed to rotate old quarantine file {}: {e}",
                 old.display()
-            );
+            ),
         }
     }
 }
