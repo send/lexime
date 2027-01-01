@@ -256,7 +256,7 @@ what a generic reviewer misses:
   that stays a link stays frozen, so each commit is persisted by a full
   background checkpoint (coalesced, never a retry loop). A WAL
   that is not a regular file is **not** re-created automatically (a full wipe
-  is the exception: it unlinks a WAL it cannot truncate); revisit when
+  is the exception: it unlinks a WAL it cannot empty or read back); revisit when
   (a) a real instance turns up, or (b) a design that diverts non-regular files
   at startup into quarantine is taken up (#441). Startup *reads* of the
   checkpoint and WAL are out of scope (#441): refusing alone would break

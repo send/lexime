@@ -112,7 +112,13 @@ mod tests {
 
     #[test]
     fn clear_history_erases_a_history_that_could_not_be_opened() {
-        for unreadable in ["history.lxud", "history.lxud.wal"] {
+        // 0o200: writable, so it can be truncated and would still block the
+        // next open.
+        for (unreadable, mode) in [
+            ("history.lxud", 0o000),
+            ("history.lxud.wal", 0o000),
+            ("history.lxud.wal", 0o200),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let cp = dir.path().join("history.lxud");
             {
@@ -126,7 +132,7 @@ mod tests {
                 HistoryWal::new(&cp).append_record(&record).unwrap();
             }
             let blocked = cp.with_file_name(unreadable);
-            std::fs::set_permissions(&blocked, PermissionsExt::from_mode(0o000)).unwrap();
+            std::fs::set_permissions(&blocked, PermissionsExt::from_mode(mode)).unwrap();
             if std::fs::read(&blocked).is_ok() {
                 eprintln!("skipping: file permissions are not enforced here");
                 return;

@@ -3137,6 +3137,22 @@ fn t11_offline_readers_skip_the_wal_and_change_nothing() {
     );
 }
 
+#[test]
+fn t11_a_wal_the_next_start_could_not_read_is_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    wal_frames(&f, &[A]);
+    marked_checkpoint(&f, 1, &[]);
+    fs::set_permissions(&f.wal, fs::Permissions::from_mode(0o200)).unwrap();
+    if fs::read(&f.wal).is_ok() {
+        eprintln!("skipping: file permissions are not enforced here");
+        return;
+    }
+    let wipe = wipe_of(&f).unwrap();
+    assert!(wipe.finished && wipe.problem.is_none());
+    assert!(open_report_of(&f).is_clean());
+}
+
 // --- T12: wiping a history that could not be opened (#433) ---
 
 #[test]

@@ -148,7 +148,8 @@ pub fn suspend_appends(wal: &mut HistoryWal, commit_log: &mut CommitLog, suspend
 ///
 /// Every step runs whatever the earlier ones did: each file holds user text and
 /// they are independent of each other. The WAL goes last because it is the one
-/// target an older build's start would scrub as well.
+/// target an older build's start would scrub as well (not after
+/// [`erase_unopened`], which cannot name a seq that covers it).
 ///
 /// The directory is fsynced at the end even when something is left, and only
 /// logged on failure: an unlink that rolls back after a crash puts the erased
@@ -219,7 +220,9 @@ pub fn settle(
 /// that no other process does is the standing one-writer-per-path assumption.
 pub fn erase_unopened(checkpoint_path: &Path) -> io::Result<WipeOutcome> {
     // The highest seq in the WAL is unknown, and 0 is fine: while the mark
-    // stands the WAL is not read, and the mark goes only after the WAL has.
+    // stands the WAL is not read, and the mark goes only after the WAL has. A
+    // build that does not know the mark would replay it, though, if the user
+    // went back to one before the next start finished the wipe (SPEC §保存).
     let empty = UserHistory::wiped(0);
     empty.save(checkpoint_path)?;
     // Before the mark goes: an `Unflushed` left behind would outrank seq 0 at
