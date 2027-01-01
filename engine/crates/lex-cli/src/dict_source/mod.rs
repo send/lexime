@@ -84,6 +84,13 @@ pub trait DictSource {
     fn applies_role_cost_offsets(&self) -> bool {
         false
     }
+
+    /// Whether this source has the common nouns `USER_COST` is the minimum
+    /// of, so that `compile` checks it when the source is there, primary or
+    /// extra. Only Mozc declares `true`.
+    fn has_user_cost_basis(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

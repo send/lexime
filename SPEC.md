@@ -105,7 +105,7 @@ Swift は純粋なイベント実行レイヤー。Rust から返る `LexEvent` 
 
 - **ソース**: Mozc（system 辞書、pin 固定）・extras（lexime 同梱の curated 語彙）・symbols（lexime 同梱の記号）。lattice ソース（Mozc → extras）は同じ (reading, surface) で cost の小さい方を採ってマージする。symbols はこのマージに通さず後から足し、lattice ソースと同じ (reading, surface) を持つ行はビルドエラー（`--extra-source` の順序に依らない）
 - **curated ソースの POS**: extras / symbols は行ごとに POS を id.def のタグ名（7 フィールド）で書き、ビルド時に pin の id.def から数値 id に解決する。タグはソースごとの許可タグの閉集合（extras: 名詞,一般 と 名詞,固有名詞 の 6 区分と、units ドメイン（SI 単位、全行 助数詞）の 名詞,接尾,助数詞（`units.tsv` はこのタグだけを許し、それ以外のドメイン（`unit-names.tsv` を含む）は助数詞を許さない。ドメインごとの許可タグはパーサが拒否する）、symbols: 記号,一般 / 記号,アルファベット（ギリシャ文字と SI 接頭辞単独）。SI 単位の cost は `C = c_ref + 順位`（c_ref = 同じ読みの日本語名のエントリのうち左右の id がともに単位と同じ助数詞のものがあればその cost（複数あれば最安）、無ければ全エントリの最安。順位 = 同じ読みの単位の並び）で、導出は `units.tsv` の冒頭と各読みのコメント。pin の Mozc に日本語名の無い 10 読み（ピコ秒・ペビバイト・キロビット・キロ / メガ / ギガ / テラビーピーエス・キロアンペア・テラワット・テラフロップス）の名は、units ドメインではなく語のドメイン `unit-names.tsv` の行で、POS は多数派の規則どおり 名詞,一般、cost は導出値（接頭辞なし単位の最安 + 同系の複合語の差の floor median。`dictool check-units` が辞書から再計算して突き合わせ、Mozc に同じ (読み, 表記) が現れても落ちる））に限り、集合外・id.def に無いタグ・id.def 無しはビルドエラー。extras の cost は必須の最終値で、compile の品詞による cost 補正（人名など、Mozc の取り込みの処理）は掛からない
-- **辞書**: `TrieDictionary`（double-array trie + 文字列プール + エントリ表、マジック `LXDX`、版 5、約 49MB）。エントリごとに記号フラグ（symbols ソース由来か — ソースだけで判定し POS は見ない）を持つ。記号エントリの cost は同じ読みの TSV 行順の index（0, 1, 2, …）。版 5 以外のファイルは読まずエラー
+- **辞書**: `TrieDictionary`（double-array trie + 文字列プール + エントリ表、マジック `LXDX`、版 5、約 49MB）。ヘッダの予約域 2 バイトにユーザー辞書の語の POS id（compile が id.def から解決。0 = 無し）を持つ。エントリごとに記号フラグ（symbols ソース由来か — ソースだけで判定し POS は見ない）を持つ。記号エントリの cost は同じ読みの TSV 行順の index（0, 1, 2, …）。版 5 以外のファイルは読まずエラー
 - **接続行列**: バイナリ行列（マジック `LXCX`、i16 配列）。V3 フォーマットでは POS ロールメタデータ（`ContentWord` / `FunctionWord` / `Suffix` / `Prefix`）を埋め込み、文節グルーピングに使用
 - POS ID ペアの遷移コストを O(1) で参照
 
@@ -119,7 +119,7 @@ UniFFI proc-macro で Swift バインディングを自動生成。`generated/le
 |---|---|---|
 | `LexEngine` | Object | 変換エンジン本体。セッション生成、ユーザー辞書操作 |
 | `LexSession` | Object | 入力セッション。handle_key / commit / poll |
-| `LexDictionary` | Object | 辞書リソース（open / open_with_user_dict） |
+| `LexDictionary` | Object | 辞書リソース（open / open_with_user_dict。後者は登録語の POS id が辞書に無いか接続行列の範囲外ならエラー） |
 | `LexConnection` | Object | 接続行列 |
 | `LexUserHistory` | Object | 学習履歴（WAL 付き、`clear()` で全消去、`open_report()` / `durability_issues()` で復旧・耐久性の状態を報告） |
 | `LexUserDictionary` | Object | ユーザー辞書 |
@@ -543,13 +543,14 @@ Tombstone の WAL 耐久化が失敗した場合（`Io` / `SyncFailed`）は、�
 
 ## ユーザー辞書
 
-ユーザーが手動登録する単語辞書。`Dictionary` trait を実装し、`CompositeDictionary` のレイヤーとして統合。
+ユーザーが手動登録する単語辞書。`CompositeDictionary::with_user_words` でシステム辞書に重ね、そのレイヤーが `Dictionary` trait を実装する。
 
-- **データ構造**: `RwLock<HashMap<String, Vec<UserEntry>>>`（reading → entries）
-- **POS ID**: 1852（名詞,一般）、cost: -1（システム辞書より常に優先）
+- **データ構造**: `RwLock<HashMap<String, Vec<String>>>`（reading → 表記の列）。POS と cost は持たない
+- **POS ID**: 名詞,一般。重ねるシステム辞書のヘッダの id（同じ id.def 由来）を使う。辞書に無いか接続行列の範囲外なら重ねるのはエラー（アプリはシステム辞書だけで変換を続ける）
+- **cost**: 2589。最も安い普通名詞（pin の Mozc の 名詞,一般 の最小値）と同じ強さ。順位は接続コストと表記の価格を含む経路全体で決まるので、1 位は保証しない。予測候補でも同じ cost で並ぶので、短い前方一致では助詞など安い語の後ろになり、候補列に出ないことがある（予測が走査する読み順の先頭 1000 読みに入る語なら、1 回確定すれば学習順で先頭側に並ぶ。その外の語は cost にも学習にもよらず出ない）。Mozc を含む辞書の最小値とずれたら `dictool compile` がエラーにする
 - **形式**: LXUW（マジック `LXUW` + version 1 + bincode）。LXUD と共有する persistence primitive で耐久アトミック書き込み（tmp + `sync_all` + rename + 親 dir fsync（best-effort・log-only））。読み込みは alloc 上限（`with_limit`）つきで巨大 alloc を防ぐ。フォーマットは CRC なし・単一ファイル・WAL なしのまま（数十エントリ・明示 `save` 駆動のため最小ハードニングに留める、design §9）
 - **場所**: `~/Library/Application Support/Lexime/user_dict.lxuw`
-- **操作**: `register` / `unregister` は write lock、`Dictionary` trait（lookup / predict 等）は read lock
+- **操作**: `register` / `unregister` は write lock、レイヤーの lookup / predict 等は read lock（登録・削除は次に組む lattice から反映。入力中の読みの cache 済み lattice は組み直さない）
 - **起動時（エンジン経路）**: `UserDictionary::open_recovering` — 破損（マジック / version / bincode / 長さ）は `.corrupt-<epoch>` へ隔離（直近 3 個保持）して空辞書で継続 + report 記録。破損ファイルが残存して毎起動 throw し登録語が永久に失われる経路を塞ぐ。Err は EACCES 等の環境障害のみ
 - **オフラインツール経路**: `UserDictionary::open` は無副作用・厳格エラーのまま（CLI の監査ツールが稼働中 IME のファイルを rename しない）
 - **CLI**: `dictool user-dict add/remove/list`

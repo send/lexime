@@ -572,7 +572,10 @@ fn run_snapshot(
 /// Mirrors Sources/AppContext.swift (settings.toml, loaded only when it
 /// exists; a load error leaves the embedded settings) and
 /// Sources/EngineContainer.swift `load` (user dictionary: corrupt → empty,
-/// unreadable → system dictionary only). Change them together.
+/// unreadable → system dictionary only). Change them together. The one
+/// difference: a system dictionary that cannot take user words (no POS id in
+/// its header, #407) is an error here, where the app goes on without them. A
+/// measurement must not drop them.
 mod app_config {
     use std::fs;
     use std::io::ErrorKind;
@@ -1359,7 +1362,10 @@ fn main() {
                 .as_deref()
                 .and_then(|d| app_config::user_dict(Path::new(d)))
             {
-                Some(ud) => Box::new(CompositeDictionary::new(vec![Arc::new(trie), Arc::new(ud)])),
+                Some(ud) => Box::new(
+                    CompositeDictionary::with_user_words(trie, Arc::new(ud), Some(&conn))
+                        .unwrap_or_else(|e| die(format!("user dict layer: {e}"))),
+                ),
                 None => Box::new(trie),
             };
             let ctx = ConversionContext::new(&*dict, Some(&conn)).with_history(hist.as_ref(), now);

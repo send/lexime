@@ -64,16 +64,16 @@ impl LexDictionary {
     fn open_with_user_dict(
         path: String,
         user_dict: Option<Arc<LexUserDictionary>>,
+        conn: Option<Arc<LexConnection>>,
     ) -> Result<Arc<Self>, LexError> {
         let trie = TrieDictionary::open(Path::new(&path))?;
 
         let inner: Arc<dyn Dictionary> = match user_dict {
-            Some(ud) => {
-                let trie_layer: Arc<dyn Dictionary> = Arc::new(trie);
-                let user_layer: Arc<dyn Dictionary> = Arc::clone(&ud.inner) as _;
-                let composite = CompositeDictionary::new(vec![trie_layer, user_layer]);
-                Arc::new(composite)
-            }
+            Some(ud) => Arc::new(CompositeDictionary::with_user_words(
+                trie,
+                Arc::clone(&ud.inner),
+                conn.as_ref().map(|c| &*c.inner),
+            )?),
             None => Arc::new(trie),
         };
 
@@ -4540,5 +4540,37 @@ mod tests {
             drop(gate);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// A dictionary without the user-word POS id is refused, and the user's
+    /// words stay on disk untouched (no rewrite, no quarantine).
+    #[test]
+    fn test_dict_without_user_pos_id_leaves_user_words_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let dict_path = dir.path().join("lexime.dict");
+        TrieDictionary::from_entries(Vec::new())
+            .save(&dict_path)
+            .unwrap();
+        let words_path = dir.path().join("user_dict.lxuw");
+        let words = crate::user_dict::UserDictionary::new();
+        words.register("しゅうじ", "週次");
+        words.save(&words_path).unwrap();
+        let before = std::fs::read(&words_path).unwrap();
+
+        let user_dict = LexUserDictionary::open(words_path.display().to_string()).unwrap();
+        let result = LexDictionary::open_with_user_dict(
+            dict_path.display().to_string(),
+            Some(user_dict),
+            None,
+        );
+
+        assert!(matches!(result, Err(LexError::InvalidData { .. })));
+        assert_eq!(std::fs::read(&words_path).unwrap(), before);
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["lexime.dict", "user_dict.lxuw"]);
     }
 }

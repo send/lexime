@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process;
 
@@ -7,6 +8,7 @@ use crate::dict_source::{self, pos_map};
 use lex_core::converter::pure_latin;
 use lex_core::dict::connection::ConnectionMatrix;
 use lex_core::dict::{DictEntry, Dictionary, TrieDictionary};
+use lex_core::user_dict::{USER_COST, USER_POS_TAG};
 
 macro_rules! die {
     ($result:expr, $($arg:tt)*) => {
@@ -49,17 +51,10 @@ pub fn compile(
     id_def: Option<&str>,
     extra_sources: &[(String, String)],
 ) {
-    let entries = die!(
-        build_entries(source_name, input_dir, id_def, extra_sources),
+    let dict = die!(
+        build_dictionary(source_name, input_dir, id_def, extra_sources),
         "Error: {}"
     );
-
-    let reading_count = entries.len();
-    let entry_count: usize = entries.values().map(|v| v.len()).sum();
-
-    eprintln!("Building trie from {reading_count} readings ({entry_count} entries)...");
-
-    let dict = TrieDictionary::from_entries(entries);
     die!(
         dict.save(Path::new(output_file)),
         "Error writing dictionary: {}"
@@ -73,6 +68,84 @@ pub fn compile(
 }
 
 type EntryMap = HashMap<String, Vec<DictEntry>>;
+
+/// The dictionary `compile` writes: [`build_entries`] plus the user-word POS
+/// id, resolved against the same id.def. With Mozc among the sources, the
+/// entries must bear out [`USER_COST`] ([`check_user_cost`]).
+fn build_dictionary(
+    source_name: &str,
+    input_dir: &str,
+    id_def: Option<&str>,
+    extra_sources: &[(String, String)],
+) -> Result<TrieDictionary, String> {
+    let pos_id = user_pos_id(&locate_id_def(input_dir, id_def)?)?;
+    let entries = build_entries(source_name, input_dir, id_def, extra_sources)?;
+    let has_basis = std::iter::once(source_name)
+        .chain(extra_sources.iter().map(|(name, _)| name.as_str()))
+        .filter_map(dict_source::from_name)
+        .any(|source| source.has_user_cost_basis());
+    if has_basis {
+        check_user_cost(&entries, pos_id)?;
+    }
+
+    let reading_count = entries.len();
+    let entry_count: usize = entries.values().map(|v| v.len()).sum();
+    eprintln!("Building trie from {reading_count} readings ({entry_count} entries)...");
+
+    Ok(TrieDictionary::from_entries(entries).with_user_pos_id(pos_id))
+}
+
+/// `--id-def` if given, else `id.def` in `input_dir`.
+fn locate_id_def(input_dir: &str, id_def: Option<&str>) -> Result<PathBuf, String> {
+    id_def
+        .map(PathBuf::from)
+        .or_else(|| {
+            let auto = Path::new(input_dir).join("id.def");
+            auto.is_file().then_some(auto)
+        })
+        .ok_or_else(|| {
+            format!(
+                "compile requires id.def (role cost offsets, curated POS tag resolution, the user-word POS id, the Latin-unit connectivity check) — pass --id-def <path> or place id.def in {input_dir}"
+            )
+        })
+}
+
+/// The id of [`USER_POS_TAG`] in `id_def_path`.
+fn user_pos_id(id_def_path: &Path) -> Result<NonZeroU16, String> {
+    let tags =
+        pos_map::parse_mozc_id_def(id_def_path).map_err(|e| format!("loading id.def: {e}"))?;
+    let id = pos_map::resolve_tag(&tags, USER_POS_TAG, "user dictionary", id_def_path)
+        .map_err(|e| e.to_string())?;
+    NonZeroU16::new(id).ok_or_else(|| {
+        format!(
+            "'{USER_POS_TAG}' has id 0 (BOS/EOS) in {}",
+            id_def_path.display()
+        )
+    })
+}
+
+/// `USER_COST` is the cheapest cost among the lattice entries with the user
+/// words' POS on both sides. An error when it is not (a pin bump, or a cheaper
+/// extras row): the constant is a measured value, so it is changed by hand
+/// after measuring the ranking again.
+fn check_user_cost(entries: &EntryMap, pos_id: NonZeroU16) -> Result<(), String> {
+    let id = pos_id.get();
+    let cheapest = entries
+        .iter()
+        .flat_map(|(reading, list)| list.iter().map(move |e| (reading, e)))
+        .filter(|(_, e)| !e.symbol && e.left_id == id && e.right_id == id)
+        .min_by_key(|(reading, e)| (e.cost, *reading));
+    match cheapest {
+        Some((_, e)) if e.cost == USER_COST => Ok(()),
+        Some((reading, e)) => Err(format!(
+            "USER_COST is {USER_COST}, but the cheapest '{USER_POS_TAG}' entry is ({reading}, {}) at {} — set USER_COST (lex-core user_dict) to it and measure the ranking of user words again (engine/data/mozc-pin.txt, step 4 (l))",
+            e.surface, e.cost
+        )),
+        None => Err(format!(
+            "no '{USER_POS_TAG}' entry to check USER_COST against"
+        )),
+    }
+}
 
 /// Apply the compile-time cost offsets based on morpheme roles to one
 /// source's entries (before the merge). Called for every source that declares
@@ -136,24 +209,11 @@ pub(crate) fn build_entries(
     }
 
     // id.def drives both morpheme-role cost offsets and tag-based POS
-    // resolution (symbols, extras). Auto-detect in input_dir if --id-def is not
-    // specified.
-    let id_def_path = id_def
-        .map(PathBuf::from)
-        .or_else(|| {
-            let auto = input_path.join("id.def");
-            if auto.is_file() {
-                eprintln!("Auto-detected id.def at {}", auto.display());
-                Some(auto)
-            } else {
-                None
-            }
-        })
-        .ok_or_else(|| {
-            format!(
-                "compile requires id.def (role cost offsets, curated POS tag resolution, the Latin-unit connectivity check) — pass --id-def <path> or place id.def in {input_dir}"
-            )
-        })?;
+    // resolution (symbols, extras).
+    let id_def_path = locate_id_def(input_dir, id_def)?;
+    if id_def.is_none() {
+        eprintln!("Auto-detected id.def at {}", id_def_path.display());
+    }
 
     eprintln!("Source: {source_name}");
     let mut entries = dict_source
@@ -402,6 +462,10 @@ fn info_dict(dict_file: &str) {
     println!("File size:  {:.1} MB", file_size as f64 / 1_048_576.0);
     println!("Readings:   {reading_count}");
     println!("Entries:    {entry_count}");
+    match dict.user_pos_id() {
+        Some(id) => println!("User POS:   {id}"),
+        None => println!("User POS:   (none)"),
+    }
 
     let sample_keys = ["かんじ", "にほん", "とうきょう", "たべる"];
     println!();
@@ -492,6 +556,20 @@ fn merge_entries(merged: &mut EntryMap, mut b_entries: EntryMap) -> Result<(), S
     Ok(())
 }
 
+/// The user-word POS id of a merge: the one that is there; two that differ
+/// come from different id.defs, an error.
+fn merge_user_pos_id(
+    a: Option<NonZeroU16>,
+    b: Option<NonZeroU16>,
+) -> Result<Option<NonZeroU16>, String> {
+    match (a, b) {
+        (Some(a), Some(b)) if a != b => Err(format!(
+            "dictionaries carry different user-word POS ids (A: {a}, B: {b})"
+        )),
+        _ => Ok(a.or(b)),
+    }
+}
+
 pub struct MergeOptions {
     pub max_cost: Option<i16>,
     pub max_reading_len: Option<usize>,
@@ -513,6 +591,11 @@ pub fn merge(dict_a_file: &str, dict_b_file: &str, output_file: &str, opts: &Mer
     );
     let (b_readings, b_entries) = dict_b.stats();
     eprintln!("  B: {b_readings} readings, {b_entries} entries");
+
+    let pos_id = die!(
+        merge_user_pos_id(dict_a.user_pos_id(), dict_b.user_pos_id()),
+        "Error: {}"
+    );
 
     eprintln!("Merging...");
     let mut merged: EntryMap = dict_a.iter().collect();
@@ -545,7 +628,10 @@ pub fn merge(dict_a_file: &str, dict_b_file: &str, output_file: &str, opts: &Mer
 
     eprintln!("Building trie from {reading_count} readings ({entry_count} entries)...");
 
-    let dict = TrieDictionary::from_entries(merged);
+    let mut dict = TrieDictionary::from_entries(merged);
+    if let Some(id) = pos_id {
+        dict = dict.with_user_pos_id(id);
+    }
     die!(
         dict.save(Path::new(output_file)),
         "Error writing dictionary: {}"
@@ -1306,5 +1392,145 @@ mod tests {
         );
         fs::remove_dir_all(&root).ok();
         Some(result)
+    }
+
+    /// A mozc source of one row (POS `id`, at `USER_COST`) and a synthetic
+    /// id.def with `tags`, compiled as `compile` does.
+    fn compile_with_id_def(
+        name: &str,
+        id: u16,
+        tags: &[(usize, &str)],
+    ) -> Result<TrieDictionary, String> {
+        use crate::dict_source::test_support::{scratch, write_id_def};
+        let root = scratch(name);
+        let row = format!("ひと\t{id}\t{id}\t{USER_COST}\t人\n");
+        fs::write(root.join("dictionary00.txt"), row).unwrap();
+        write_id_def(&root, 10, tags);
+        let dict = build_dictionary("mozc", &root.to_string_lossy(), None, &[]);
+        fs::remove_dir_all(&root).ok();
+        dict
+    }
+
+    #[test]
+    fn compiled_user_pos_id_follows_the_id_def() {
+        for id in [3u16, 7] {
+            let dict =
+                compile_with_id_def("user_pos_follows", id, &[(usize::from(id), USER_POS_TAG)])
+                    .unwrap();
+            assert_eq!(dict.user_pos_id().map(NonZeroU16::get), Some(id));
+        }
+    }
+
+    #[test]
+    fn compile_without_the_user_pos_tag_fails() {
+        let err = compile_with_id_def("user_pos_missing", 3, &[])
+            .err()
+            .unwrap();
+        assert!(
+            err.contains(USER_POS_TAG) && err.contains("user dictionary"),
+            "{err}"
+        );
+    }
+
+    /// Without Mozc there is nothing to check USER_COST against: a curated
+    /// source alone still compiles. Mozc as an extra source is checked.
+    #[test]
+    fn user_cost_is_checked_only_with_mozc_among_the_sources() {
+        use crate::dict_source::test_support::{pin_shaped_id_def, scratch};
+        let root = scratch("user_cost_sources");
+        let dir = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for source in ["symbols", "extras"] {
+            fs::create_dir_all(dir(source)).unwrap();
+            dict_source::from_name(source)
+                .unwrap()
+                .fetch(Path::new(&dir(source)))
+                .unwrap();
+        }
+        fs::create_dir_all(dir("mozc")).unwrap();
+        fs::write(
+            root.join("mozc/dictionary00.txt"),
+            "ひと\t1851\t1851\t2000\t人\n",
+        )
+        .unwrap();
+        let id_def = pin_shaped_id_def(&root).to_string_lossy().into_owned();
+        let build = |source: &str, extra: &[(String, String)]| {
+            build_dictionary(source, &dir(source), Some(&id_def), extra).map(|_| ())
+        };
+        let mozc = [("mozc".to_string(), dir("mozc"))];
+        let alone = ["symbols", "extras"].map(|source| build(source, &[]));
+        let checked = [build("mozc", &[]), build("extras", &mozc)];
+        fs::remove_dir_all(&root).ok();
+        assert_eq!(alone, [Ok(()), Ok(())]);
+        for result in checked {
+            assert!(result.unwrap_err().contains("USER_COST"));
+        }
+    }
+
+    #[test]
+    fn user_cost_must_be_the_cheapest_entry_of_its_pos() {
+        const ID: u16 = 5;
+        let entry = |cost, left_id, right_id, symbol| DictEntry {
+            surface: format!("語{cost}"),
+            cost,
+            left_id,
+            right_id,
+            symbol,
+        };
+        let check = |cheapest: Option<i16>| {
+            // Cheaper, but not a word with the user words' POS on both sides.
+            let mut list = vec![
+                entry(1, ID, 6, false),
+                entry(2, 6, ID, false),
+                entry(3, ID, ID, true),
+            ];
+            list.extend(cheapest.map(|c| entry(c, ID, ID, false)));
+            check_user_cost(
+                &EntryMap::from([("ご".to_string(), list)]),
+                NonZeroU16::new(ID).unwrap(),
+            )
+        };
+        assert_eq!(check(Some(USER_COST)), Ok(()));
+        for cost in [USER_COST - 1, USER_COST + 1] {
+            let err = check(Some(cost)).unwrap_err();
+            assert!(err.contains(&format!("語{cost}")), "{err}");
+        }
+        assert!(check(None).is_err());
+    }
+
+    #[test]
+    fn merge_carries_the_user_pos_id_and_refuses_two() {
+        use crate::dict_source::test_support::scratch;
+        let (a, b) = (NonZeroU16::new(3), NonZeroU16::new(7));
+        assert_eq!(merge_user_pos_id(None, None), Ok(None));
+        assert_eq!(merge_user_pos_id(a, None), Ok(a));
+        assert_eq!(merge_user_pos_id(None, b), Ok(b));
+        assert_eq!(merge_user_pos_id(a, a), Ok(a));
+        assert!(merge_user_pos_id(a, b).is_err());
+
+        let root = scratch("merge_user_pos");
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        let dict = |reading: &str| {
+            let entry = DictEntry {
+                surface: "語".to_string(),
+                cost: 1,
+                left_id: 1,
+                right_id: 1,
+                symbol: false,
+            };
+            TrieDictionary::from_entries([(reading.to_string(), vec![entry])])
+        };
+        dict("あ").save(&root.join("a")).unwrap();
+        dict("い")
+            .with_user_pos_id(b.unwrap())
+            .save(&root.join("b"))
+            .unwrap();
+        let options = MergeOptions {
+            max_cost: None,
+            max_reading_len: None,
+        };
+        merge(&path("a"), &path("b"), &path("out"), &options);
+        let merged = TrieDictionary::open(&root.join("out")).unwrap();
+        fs::remove_dir_all(&root).ok();
+        assert_eq!(merged.user_pos_id(), b);
     }
 }

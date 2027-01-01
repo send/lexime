@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::{DictEntry, Dictionary, SearchResult};
+use super::connection::ConnectionMatrix;
+use super::{DictEntry, DictError, Dictionary, SearchResult, TrieDictionary};
+use crate::user_dict::{UserDictionary, UserWordLayer};
 
 /// A dictionary that merges results from multiple layers.
 ///
-/// Layers are searched in order; later layers have higher priority.
-/// Duplicate entries (same reading + surface) are deduplicated, keeping
-/// the lowest cost across all layers.
+/// Of duplicate entries (same reading + surface) across the layers, the first
+/// in [`DictEntry::lookup_order`] is kept; an equal one keeps the earlier
+/// layer's.
 pub struct CompositeDictionary {
     layers: Vec<Arc<dyn Dictionary>>,
 }
@@ -16,14 +18,39 @@ impl CompositeDictionary {
     pub fn new(layers: Vec<Arc<dyn Dictionary>>) -> Self {
         Self { layers }
     }
+
+    /// The system dictionary under the user words: the one way user words
+    /// become a layer. They take the POS id `system` carries; it is an error
+    /// if there is none, or if it is outside `conn` (whose cost lookup returns
+    /// 0 for an id out of range).
+    pub fn with_user_words(
+        system: TrieDictionary,
+        words: Arc<UserDictionary>,
+        conn: Option<&ConnectionMatrix>,
+    ) -> Result<Self, DictError> {
+        let pos_id = system.user_pos_id().ok_or(DictError::MissingUserPosId)?;
+        if let Some(conn) = conn {
+            if pos_id.get() >= conn.num_ids() {
+                return Err(DictError::UserPosIdOutOfRange {
+                    id: pos_id.get(),
+                    num_ids: conn.num_ids(),
+                });
+            }
+        }
+        Ok(Self::new(vec![
+            Arc::new(system),
+            Arc::new(UserWordLayer::new(words, pos_id)),
+        ]))
+    }
 }
 
-/// Keep the cheapest entry per `key`, then order by
-/// [`DictEntry::lookup_order`] (words by cost, then symbols). Stable: entries of
+/// Keep the first entry per `key` in [`DictEntry::lookup_order`] (words by
+/// cost, then symbols: a word beats an equal symbol, whose cost is a row index
+/// and not comparable), and order by it. Stable: entries of
 /// equal cost keep first-seen order (layer order, then each layer's own
 /// order), so the lattice — and every equal-cost tie decided by node order —
 /// is the same on every lookup.
-fn dedup_cheapest<K: std::hash::Hash + Eq>(
+fn dedup_first<K: std::hash::Hash + Eq>(
     entries: Vec<DictEntry>,
     key: impl Fn(&DictEntry) -> K,
 ) -> Vec<DictEntry> {
@@ -33,7 +60,7 @@ fn dedup_cheapest<K: std::hash::Hash + Eq>(
         match index.entry(key(&e)) {
             std::collections::hash_map::Entry::Occupied(slot) => {
                 let existing = &mut result[*slot.get()];
-                if e.cost < existing.cost {
+                if e.lookup_order() < existing.lookup_order() {
                     *existing = e;
                 }
             }
@@ -47,9 +74,9 @@ fn dedup_cheapest<K: std::hash::Hash + Eq>(
     result
 }
 
-/// Deduplicate entries by surface, keeping the lowest cost for each.
+/// Deduplicate entries by surface, keeping the first in lookup order.
 fn dedup_entries(entries: Vec<DictEntry>) -> Vec<DictEntry> {
-    dedup_cheapest(entries, |e| e.surface.clone())
+    dedup_first(entries, |e| e.surface.clone())
 }
 
 /// Deduplicate entries by (surface, left_id, right_id), preserving POS variants.
@@ -57,7 +84,7 @@ fn dedup_entries(entries: Vec<DictEntry>) -> Vec<DictEntry> {
 /// Unlike `dedup_entries` (which collapses by surface only), this keeps all
 /// POS variants so that the Viterbi lattice can score connection costs correctly.
 fn merge_entries(entries: Vec<DictEntry>) -> Vec<DictEntry> {
-    dedup_cheapest(entries, |e| (e.surface.clone(), e.left_id, e.right_id))
+    dedup_first(entries, |e| (e.surface.clone(), e.left_id, e.right_id))
 }
 
 /// Merge search results by reading, preserving POS variants within each reading.

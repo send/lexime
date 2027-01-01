@@ -491,6 +491,10 @@ impl DictSource for MozcSource {
         true
     }
 
+    fn has_user_cost_basis(&self) -> bool {
+        true
+    }
+
     fn parse_dir(&self, dir: &Path) -> Result<HashMap<String, Vec<DictEntry>>, DictSourceError> {
         parse_dict_files(
             dir,

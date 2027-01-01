@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::num::NonZeroU16;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -18,6 +19,7 @@ use super::DictError;
 /// layout. Once constructed, the offsets are known-good and
 /// downstream slicing is panic-free.
 struct SectionOffsets {
+    user_pos_id: Option<NonZeroU16>,
     trie_start: usize,
     pool_start: usize,
     entries_start: usize,
@@ -68,7 +70,9 @@ impl SectionOffsets {
         if data.len() < end {
             return Err(DictError::InvalidHeader);
         }
+        let user_pos_id = NonZeroU16::new(u16::from_ne_bytes([data[5], data[6]]));
         Ok(Self {
+            user_pos_id,
             trie_start,
             pool_start,
             entries_start,
@@ -113,7 +117,9 @@ impl TrieDictionary {
         let mut buf = Vec::with_capacity(total);
         buf.extend_from_slice(MAGIC);
         buf.push(VERSION);
-        buf.extend_from_slice(&[0u8; 3]); // reserved
+        let user_pos_id = self.user_pos_id.map_or(0, NonZeroU16::get);
+        buf.extend_from_slice(&user_pos_id.to_ne_bytes());
+        buf.push(0); // reserved
         buf.extend_from_slice(&trie_len.to_ne_bytes());
         buf.extend_from_slice(&pool_len.to_ne_bytes());
         buf.extend_from_slice(&entries_len.to_ne_bytes());
@@ -137,6 +143,7 @@ impl TrieDictionary {
                 entries_data: data[sections.entries_start..sections.index_start].to_vec(),
                 reading_index: data[sections.index_start..sections.end].to_vec(),
             },
+            user_pos_id: sections.user_pos_id,
             _mmap: None,
         })
     }
@@ -188,6 +195,7 @@ impl TrieDictionary {
                 entries_data,
                 reading_index,
             },
+            user_pos_id: sections.user_pos_id,
             _mmap: Some(mmap),
         })
     }

@@ -363,3 +363,29 @@ fn test_open_mmap() {
     let p2 = dict2.predict("かん", 100);
     assert_eq!(p1.len(), p2.len());
 }
+
+/// The user-word POS id is stored in the header; all-zero means none, and the
+/// format stays version 5.
+#[test]
+fn test_user_pos_id_roundtrip() {
+    let none = sample_dict().to_bytes().unwrap();
+    assert_eq!((none[4], &none[5..8]), (5, &[0, 0, 0][..]));
+    assert_eq!(
+        TrieDictionary::from_bytes(&none).unwrap().user_pos_id(),
+        None
+    );
+
+    let id = std::num::NonZeroU16::new(1234).unwrap();
+    let dict = sample_dict().with_user_pos_id(id);
+    let bytes = dict.to_bytes().unwrap();
+    assert_eq!((bytes[4], bytes[7]), (5, 0));
+    assert_eq!(
+        TrieDictionary::from_bytes(&bytes).unwrap().user_pos_id(),
+        Some(id)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pos.dict");
+    dict.save(&path).unwrap();
+    assert_eq!(TrieDictionary::open(&path).unwrap().user_pos_id(), Some(id));
+}
