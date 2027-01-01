@@ -63,9 +63,8 @@ fn test_serialize_roundtrip() {
 
 #[test]
 fn test_file_roundtrip() {
-    let dir = std::env::temp_dir().join("lexime_test_history");
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("test.lxud");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.lxud");
 
     let mut h = UserHistory::new();
     h.record(&[("きょう".into(), "今日".into())]);
@@ -73,8 +72,6 @@ fn test_file_roundtrip() {
 
     let h2 = UserHistory::open(&path).unwrap();
     assert!(h2.unigram_boost("きょう", "今日", now_epoch()) > 0);
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
