@@ -99,13 +99,7 @@ struct DeveloperSettingsView: View {
                             .foregroundColor(.orange)
                             .font(.callout)
                         Spacer()
-                        Button("Lexime を再起動") {
-                            NSLog("Lexime: Restarting via settings UI")
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                                // IME processes are managed by launchd; exit(0) triggers automatic restart.
-                                exit(0)
-                            }
-                        }
+                        Button("Lexime を再起動") { restart() }
                         .buttonStyle(.borderedProminent)
                     }
                 }
@@ -126,7 +120,9 @@ struct DeveloperSettingsView: View {
             get: { resetError != nil },
             set: { if !$0 { resetError = nil } }
         )) {
-            Button("OK") { resetError = nil }
+            // The next start goes on with an unfinished history wipe.
+            Button("Lexime を再起動") { restart() }
+            Button("OK", role: .cancel) { resetError = nil }
         } message: {
             Text(resetError ?? "")
         }
@@ -202,7 +198,11 @@ struct DeveloperSettingsView: View {
                 + problems.joined(separator: "\n")
             return
         }
-        NSLog("Lexime: Restarting after reset")
+        restart()
+    }
+
+    private func restart() {
+        NSLog("Lexime: Restarting via settings UI")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             // IME processes are managed by launchd; exit(0) triggers automatic restart.
             exit(0)

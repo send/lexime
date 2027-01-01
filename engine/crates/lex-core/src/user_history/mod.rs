@@ -12,6 +12,7 @@ mod tests;
 #[cfg(test)]
 mod tests_recovery;
 pub mod wal;
+pub mod wipe;
 
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -34,6 +35,12 @@ pub struct UserHistory {
     /// checkpoint + leftover WAL crash state safe (no double application).
     /// 0 for `new()` and v1 checkpoints.
     applied_seq: u64,
+    /// A full wipe has committed but its physical half has not finished: files
+    /// holding pre-wipe input may still be on disk ([`wipe`]). Stored in the
+    /// v2 checkpoint header, and a field for the same reason `applied_seq` is:
+    /// a snapshot clone carries it, so no compaction can write a checkpoint
+    /// that forgets a wipe is unfinished.
+    wipe_pending: bool,
     /// Entries the durable set may still hold that memory no longer does.
     /// Lives here rather than beside the engine's locks so a snapshot clone
     /// carries it: the covering rule then compares two values from the same
@@ -426,8 +433,31 @@ impl UserHistory {
             unigrams: HashMap::new(),
             bigrams: HashMap::new(),
             applied_seq: 0,
+            wipe_pending: false,
             durable_residue: DurableResidue::default(),
         }
+    }
+
+    /// The state a full wipe commits: empty, covering every WAL frame up to
+    /// `applied_seq`, and marked as not yet physically finished.
+    pub fn wiped(applied_seq: u64) -> Self {
+        Self {
+            applied_seq,
+            wipe_pending: true,
+            ..Self::new()
+        }
+    }
+
+    /// Whether a committed wipe still has files to erase (see the field docs).
+    pub fn wipe_pending(&self) -> bool {
+        self.wipe_pending
+    }
+
+    /// Drop the wipe mark. Only after a checkpoint without it is on disk
+    /// ([`wipe::settle`] says so): dropping it first would let the next
+    /// checkpoint forget the wipe if that write failed.
+    pub fn wipe_finished(&mut self) {
+        self.wipe_pending = false;
     }
 
     /// Highest WAL sequence number reflected in this state.

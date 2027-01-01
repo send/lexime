@@ -24,7 +24,15 @@
 //! the migration path writes itself — or the `Lost` claim is vacuous, both the
 //! durable set and the loaded state being empty, so no entry exists for the
 //! deletion to have failed against. Replay reaching the witness is neither: it
-//! proves the frame was readable, not flushed.
+//! proves the frame was readable, not flushed. (A third ground applies only
+//! while finishing an interrupted wipe, below.)
+//!
+//! A checkpoint carrying the `wipe_pending` mark means an earlier `clear`
+//! committed without finishing. This function then finishes it, under the same
+//! exemption: the WAL is not read at all, and every file but the checkpoint is
+//! erased unseen — see [`super::wipe`] for why that is safe. Nothing is
+//! quarantined from such a WAL, since a quarantine copy is more of the same
+//! bytes.
 
 use std::fs;
 use std::io;
@@ -35,12 +43,14 @@ use tracing::{info, warn};
 
 use crate::persist;
 
+use super::commit_log;
 use super::deletion_marker;
 use super::persistence::{load_checkpoint, CheckpointLoaded};
 use super::wal::{
     classify_wal, legacy_valid_prefix, scan_legacy, scan_v2, wal_path_for, HistoryWal, WalFormat,
     WAL_HEADER_LEN,
 };
+use super::wipe::{self, Leftovers, WipeOutcome};
 use super::UserHistory;
 
 /// How many quarantined (`.corrupt-*`) files to retain per history family.
@@ -216,6 +226,9 @@ pub struct OpenReport {
     /// engine seeds its runtime ledger from, so the first durable checkpoint
     /// retracts it. Internal; not surfaced over UniFFI.
     pub deletion_pending_checkpoint: bool,
+    /// An earlier `clear` committed but had not erased everything, so this
+    /// startup went on with it; what came of that. `None` on every other start.
+    pub wipe: Option<WipeOutcome>,
 }
 
 impl OpenReport {
@@ -238,6 +251,7 @@ impl OpenReport {
             && !self.migration_failed
             && !self.appends_frozen
             && !self.deletion_lost
+            && self.wipe.is_none()
     }
 }
 
@@ -264,6 +278,7 @@ pub fn open_recovering(
         marker_on_disk: deletion_marker::MarkerState::Absent,
         deletion_lost: false,
         deletion_pending_checkpoint: false,
+        wipe: None,
     };
 
     // --- 1. checkpoint ---
@@ -284,6 +299,7 @@ pub fn open_recovering(
         }
     };
     let v1_checkpoint_present = migrate;
+    let finishing_wipe = history.wipe_pending();
 
     // --- 2. WAL ---
     // The checkpoint's own coverage, before replay moves `applied_seq`. The
@@ -310,7 +326,13 @@ pub fn open_recovering(
     // freezes appends (see `apply_records`).
     let marker = deletion_marker::read(checkpoint_path);
     let mut legacy_wal_consumed = false;
-    match fs::read(&wal_path) {
+    let wal_bytes = if finishing_wipe {
+        // Not read: §3c erases the file whatever it holds.
+        Err(io::ErrorKind::NotFound.into())
+    } else {
+        fs::read(&wal_path)
+    };
+    match wal_bytes {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             report.wal_state = WalState::Missing;
             wal.adopt_empty(history.applied_seq());
@@ -535,8 +557,15 @@ pub fn open_recovering(
                 // that as absence let the projection skip the retry.
                 report.marker_on_disk = observed.state();
             }
-        } else if !breach.outstanding(durable_applied_seq) {
-            // A durable checkpoint contains the deletion's effect, so it is
+        } else if !breach.outstanding(durable_applied_seq)
+            || (finishing_wipe
+                && matches!(breach, deletion_marker::DeletionBreach::Unflushed { .. }))
+        {
+            // An unfinished wipe first: a deletion made while one is pending
+            // has no frame and can only be `Lost`, so an `Unflushed` predates
+            // the wipe that erased what it was about.
+            //
+            // Otherwise, a durable checkpoint contains the deletion's effect, so it is
             // persisted. Either a crash landed between a successful `save()`
             // and the unlink that follows it, or the migration above just wrote
             // the covering checkpoint. Retracting is sound because the evidence
@@ -611,6 +640,29 @@ pub fn open_recovering(
             // resolves to `Lost`, which is always outstanding and never lands
             // here — so this observation is confirmed by construction.
         }
+    }
+
+    // --- 3c. finish an interrupted wipe ---
+    // After the marker, so that a crash in between leaves the mark and not a
+    // stale claim the next, unmarked start would report.
+    if finishing_wipe {
+        let left = wipe::erase_rest(&mut wal, commit_log::erase_file(checkpoint_path));
+        report.wal_state = if wal.is_frozen() {
+            WalState::RepairFailed
+        } else {
+            WalState::Reinitialized
+        };
+        let outcome = wipe::settle(checkpoint_path, left, || history.to_bytes_wipe_finished());
+        if outcome.finished {
+            history.wipe_finished();
+            // As after the migration commit: this checkpoint is `history`.
+            history.reset_durable_residue();
+        }
+        match &outcome.problem {
+            None => info!("finished a wipe an earlier session left incomplete"),
+            Some(p) => warn!("a wipe from an earlier session is still incomplete: {p}"),
+        }
+        report.wipe = Some(outcome);
     }
 
     // Whatever branch froze the WAL — or left it frozen — this session's
@@ -753,53 +805,26 @@ pub(super) fn is_sweepable(marker_tmp: &[u8], name: &[u8]) -> bool {
     name != marker_tmp && (persist::contains_corrupt_marker(name) || name.ends_with(b".tmp"))
 }
 
-/// What [`remove_paths`] could not remove.
-#[derive(Default)]
-pub(super) struct Leftover {
-    /// The first error, if any path failed outright.
-    pub(super) first_err: Option<io::Error>,
-    /// Names still holding bytes: the ones that failed, and symlinks, which
-    /// were unlinked but whose targets were not.
-    pub(super) names: Vec<String>,
-}
-
 /// Try every path; none is skipped because an earlier one failed, since each
 /// holds user text and they are independent of each other.
-pub(super) fn remove_paths(paths: &[PathBuf]) -> Leftover {
-    let mut left = Leftover::default();
+pub(super) fn remove_paths(paths: &[PathBuf], left: &mut Leftovers) {
     for path in paths {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        match persist::remove_name(path) {
-            Ok(persist::Removed::Gone) => {}
-            Ok(persist::Removed::Link) => left.names.push(format!("{name} (link target kept)")),
-            Err(e) => {
-                left.first_err.get_or_insert(e);
-                left.names.push(name);
-            }
-        }
+        left.note(path, persist::remove_name(path));
     }
-    left
 }
 
 /// Remove the non-live members of this history family that lexime creates
-/// (`.v1.bak`, `.corrupt-*`, `<cp>.tmp`, `<cp>.wal.tmp`, the v1 `<stem>.tmp`),
-/// then fsync the directory. `clear()` calls this: a privacy wipe must not
-/// leave rescued or half-written bytes behind. Copies a user made by hand
-/// (`*.bak`) and the marker (see [`is_sweepable`]) are not touched.
+/// (`.v1.bak`, `.corrupt-*`, `<cp>.tmp`, `<cp>.wal.tmp`, the v1 `<stem>.tmp`).
+/// Part of a wipe ([`wipe::erase_rest`], which also fsyncs the directory): a
+/// privacy wipe must not leave rescued or half-written bytes behind. Copies a
+/// user made by hand (`*.bak`) and the marker (see [`is_sweepable`]) are not
+/// touched.
 ///
 /// Two stages, fixed names first and then one directory listing for the
 /// rest, so a listing that fails does not hide the fixed names. Every path is
-/// tried; `Err` names what is left and how many. File names are fixed
-/// patterns, never user text. A symlink counts as left: it is unlinked but its
-/// target is not ours to follow.
-///
-/// The directory is fsynced even when something is left, and only logged on
-/// failure: an unlink that rolls back after a crash puts the erased input back,
-/// but a failed fsync cannot be retried into success.
-pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
+/// tried. A symlink counts as left: it is unlinked but its target is not ours
+/// to follow.
+pub(super) fn remove_recovery_artifacts(checkpoint_path: &Path) -> Leftovers {
     let fixed = [
         v1_backup_path(checkpoint_path),
         persist::tmp_path(checkpoint_path),
@@ -809,53 +834,20 @@ pub fn remove_recovery_artifacts(checkpoint_path: &Path) -> io::Result<()> {
         // history copy under that name.
         checkpoint_path.with_extension("tmp"),
     ];
-    let mut left = remove_paths(&fixed);
+    let mut left = Leftovers::default();
+    remove_paths(&fixed, &mut left);
 
     let marker_tmp = persist::tmp_path(&deletion_marker::marker_path(checkpoint_path));
     let marker_tmp = marker_tmp.file_name().unwrap_or_default().as_bytes();
     let (mut listed, list_err) =
         persist::family_names(checkpoint_path, |name| is_sweepable(marker_tmp, name));
     listed.retain(|p| !fixed.contains(p));
-    let enumerated = remove_paths(&listed);
-    left.names.extend(enumerated.names);
-    if left.first_err.is_none() {
-        left.first_err = enumerated.first_err;
-    }
-
-    if !persist::sync_parent_dir(checkpoint_path) {
-        warn!("clear: directory sync after the artifact sweep failed; unlinks may not be durable");
-    }
-
-    if left.names.is_empty() && list_err.is_none() {
-        return Ok(());
-    }
-    let mut msg = String::new();
-    if !left.names.is_empty() {
-        msg.push_str(&format!(
-            "{} recovery artifact(s) remain: {}",
-            left.names.len(),
-            left.names.join(", ")
-        ));
-    }
-    if let Some(e) = &left.first_err {
-        msg.push_str(&format!(" (first error: {e})"));
-    }
-    if let Some(e) = &list_err {
-        if !msg.is_empty() {
-            msg.push_str("; ");
-        }
-        let dir = persist::parent_dir(checkpoint_path).unwrap_or(checkpoint_path);
-        msg.push_str(&format!(
-            "listing {} failed ({e}); other artifacts may remain",
-            dir.display()
-        ));
-    }
-    let kind = left
-        .first_err
-        .as_ref()
-        .or(list_err.as_ref())
-        .map_or(io::ErrorKind::Other, io::Error::kind);
-    Err(io::Error::new(kind, msg))
+    remove_paths(&listed, &mut left);
+    left.note_listing(
+        persist::parent_dir(checkpoint_path).unwrap_or(checkpoint_path),
+        list_err,
+    );
+    left
 }
 
 /// Adapter over [`persist::quarantine`] for the checkpoint/WAL recovery

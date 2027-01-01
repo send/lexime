@@ -6,7 +6,8 @@
 //! |--------|------|-------------|--------------------------------------------|
 //! | 0      | 4    | magic       | `LXUD`                                     |
 //! | 4      | 1    | version     | `2`                                        |
-//! | 5      | 3    | reserved    | 0 on write, ignored on read                |
+//! | 5      | 1    | flags       | bit 0: `wipe_pending`; the rest 0/ignored  |
+//! | 6      | 2    | reserved    | 0 on write, ignored on read                |
 //! | 8      | 8    | applied_seq | u64 LE — last WAL seq covered by the body  |
 //! | 16     | 8    | created_at  | u64 LE epoch secs, diagnostics only        |
 //! | 24     | 4    | body_len    | u32 LE                                     |
@@ -16,6 +17,10 @@
 //! The CRC covers the header prefix as well as the body: `applied_seq`
 //! drives the replay filter, and an unprotected bit flip there would
 //! silently skip (or re-apply) WAL frames instead of quarantining.
+//!
+//! `wipe_pending` ([`super::wipe`]) took a reserved byte rather than a version
+//! bump: a build that predates it ignores the bit and reads an ordinary
+//! checkpoint, where an unknown version would be quarantined whole.
 //!
 //! v1 (retained reader, ~30 lines): `LXUD` + version byte `1` + bincode body.
 
@@ -33,6 +38,8 @@ pub(super) const MAGIC: &[u8; 4] = b"LXUD";
 pub(super) const VERSION_V1: u8 = 1;
 pub(super) const VERSION: u8 = 2;
 pub(super) const HEADER_LEN: usize = 32;
+/// Header byte 5, bit 0.
+const FLAG_WIPE_PENDING: u8 = 1;
 
 fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg.into())
@@ -81,6 +88,16 @@ pub(super) fn load_checkpoint(path: &Path) -> io::Result<CheckpointLoaded> {
 impl UserHistory {
     /// Serialize to bytes (LXUD v2 format).
     pub fn to_bytes(&self) -> Result<Vec<u8>, io::Error> {
+        self.encode(self.wipe_pending)
+    }
+
+    /// This state as a checkpoint *without* the wipe mark, leaving the mark in
+    /// memory: it may only go once these bytes are on disk.
+    pub fn to_bytes_wipe_finished(&self) -> Result<Vec<u8>, io::Error> {
+        self.encode(false)
+    }
+
+    fn encode(&self, wipe_pending: bool) -> Result<Vec<u8>, io::Error> {
         let data = self.to_data();
         let body = bincode::serialize(&data).map_err(io::Error::other)?;
         let body_len = u32::try_from(body.len())
@@ -89,7 +106,8 @@ impl UserHistory {
         let mut buf = Vec::with_capacity(HEADER_LEN + body.len());
         buf.extend_from_slice(MAGIC);
         buf.push(VERSION);
-        buf.extend_from_slice(&[0u8; 3]);
+        buf.push(if wipe_pending { FLAG_WIPE_PENDING } else { 0 });
+        buf.extend_from_slice(&[0u8; 2]);
         buf.extend_from_slice(&self.applied_seq.to_le_bytes());
         buf.extend_from_slice(&super::now_epoch().to_le_bytes());
         buf.extend_from_slice(&body_len.to_le_bytes());
@@ -155,6 +173,7 @@ impl UserHistory {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut history = Self::from_data(data);
         history.applied_seq = applied_seq;
+        history.wipe_pending = bytes[5] & FLAG_WIPE_PENDING != 0;
         Ok(history)
     }
 
@@ -238,6 +257,7 @@ impl UserHistory {
             unigrams,
             bigrams,
             applied_seq: 0,
+            wipe_pending: false,
             durable_residue: super::DurableResidue::default(),
         }
     }

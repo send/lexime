@@ -59,6 +59,8 @@ final class DefaultEngineControlService: EngineControlService {
         // uses, so the row has one authority rather than two.
         defer { retractRowIfSettled() }
         try engine.clearHistory()
+        // Nothing thrown means nothing left, including what an earlier wipe left.
+        container.retractWipeIncompleteRow()
     }
 
     func historyDurabilityIssues() -> [LexHistoryDurabilityIssue] {

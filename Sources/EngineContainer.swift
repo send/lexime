@@ -36,7 +36,8 @@ final class EngineContainer {
         deletionLost: Bool,
         dataLossSuspected: Bool,
         detail: String,
-        deletionDetail: String
+        deletionDetail: String,
+        incompleteWipe: String? = nil
     ) -> [EngineInitFailure] {
         var failures: [EngineInitFailure] = []
         if deletionLost {
@@ -44,6 +45,9 @@ final class EngineContainer {
         }
         if dataLossSuspected {
             failures.append(.historyDataLoss(detail: detail))
+        }
+        if let incompleteWipe {
+            failures.append(.historyWipeIncomplete(detail: incompleteWipe))
         }
         return failures
     }
@@ -61,6 +65,14 @@ final class EngineContainer {
     func retractDeletionLostRow() {
         initFailures.removeAll {
             if case .historyDeletionLost = $0 { return true }
+            return false
+        }
+    }
+
+    /// Drop the incomplete-wipe row once a later wipe erased everything.
+    func retractWipeIncompleteRow() {
+        initFailures.removeAll {
+            if case .historyWipeIncomplete = $0 { return true }
             return false
         }
     }
@@ -191,6 +203,13 @@ final class EngineContainer {
                     "Lexime: A deletion from a previous session was not persisted (%@)",
                     deletionDetail)
             }
+            // A line of its own for the same reason: independent of the chain
+            // below, and the one place the file names are shown.
+            if report.wipeIncomplete {
+                NSLog("Lexime: An earlier history wipe is still incomplete (%@)", report.wipeDetail)
+            } else if report.wipeResumed {
+                NSLog("Lexime: Finished a history wipe an earlier session left incomplete")
+            }
             var quarantineDetail = ""
             if report.dataLossSuspected {
                 quarantineDetail = stateDetail()
@@ -204,10 +223,9 @@ final class EngineContainer {
                 NSLog(
                     "Lexime: User history migrated from v1 (\(report.framesReplayed) frames)\(degraded)"
                 )
-            } else if !report.clean && !report.deletionLost {
-                // deletionLost logged its own line above, carrying the same
-                // `degraded` fragment — without this clause a lost deletion on
-                // an otherwise healthy start says it twice.
+            } else if !report.clean && !report.deletionLost && !report.wipeResumed {
+                // Those two logged their own lines above — without this clause
+                // either one on an otherwise healthy start says it twice.
                 NSLog(
                     "Lexime: User history recovery events: checkpoint=\(report.checkpointState) wal=\(report.walState)\(degraded)"
                 )
@@ -217,7 +235,8 @@ final class EngineContainer {
                     deletionLost: report.deletionLost,
                     dataLossSuspected: report.dataLossSuspected,
                     detail: quarantineDetail,
-                    deletionDetail: deletionDetail))
+                    deletionDetail: deletionDetail,
+                    incompleteWipe: report.wipeIncomplete ? report.wipeDetail : nil))
             // No ack here. `bootstrap()` runs on every process launch,
             // including the short-lived IMKit probe launches this controller
             // already designs around — none of which ever render a menu. Acking

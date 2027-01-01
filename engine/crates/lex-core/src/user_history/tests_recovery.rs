@@ -25,6 +25,7 @@ use super::recovery::{
 use super::wal::{
     HistoryWal, LegacyWalEntry, WalRecord, FRAME_HEADER_LEN, WAL_HEADER, WAL_HEADER_LEN,
 };
+use super::wipe::Leftovers;
 use super::UserHistory;
 
 const T0: u64 = 1_700_000_000;
@@ -1533,7 +1534,7 @@ fn remove_recovery_artifacts_wipes_backup_and_quarantine() {
     fs::write(f.cp.with_file_name("user_history.lxud.tmp"), b"t2").unwrap();
     fs::write(f.cp.with_file_name("user_history.tmp"), b"t1").unwrap();
 
-    remove_recovery_artifacts(&f.cp).unwrap();
+    remove_recovery_artifacts(&f.cp).into_result().unwrap();
     assert!(!v1_backup_path(&f.cp).exists());
     assert_eq!(quarantine_count(&f), 0);
     assert!(!f.cp.with_file_name("user_history.lxud.tmp").exists());
@@ -1560,9 +1561,10 @@ fn remove_paths_tries_every_path_after_a_failure() {
     let mut paths = vec![bad];
     paths.extend(later.iter().cloned());
 
-    let left = remove_paths(&paths);
-    assert!(left.first_err.is_some());
-    assert_eq!(left.names, vec!["a.bad".to_string()]);
+    let mut left = Leftovers::default();
+    remove_paths(&paths, &mut left);
+    let msg = left.into_result().unwrap_err().to_string();
+    assert_eq!(msg, "1 file(s) remain: a.bad (non-empty directory)");
     for p in &later {
         assert!(
             !p.exists(),
@@ -1579,11 +1581,11 @@ fn a_failing_fixed_name_does_not_stop_the_listed_stage() {
     let corrupt = f.cp.with_file_name("user_history.lxud.corrupt-1");
     fs::write(&corrupt, b"x").unwrap();
 
-    let err = remove_recovery_artifacts(&f.cp).unwrap_err();
+    let err = remove_recovery_artifacts(&f.cp).into_result().unwrap_err();
     assert!(!corrupt.exists(), "the listed stage must still run");
     let msg = err.to_string();
     assert!(msg.contains("user_history.lxud.v1.bak"), "{msg}");
-    assert!(msg.contains("1 recovery artifact(s)"), "{msg}");
+    assert!(msg.contains("1 file(s)"), "{msg}");
 }
 
 #[test]
@@ -1591,7 +1593,7 @@ fn the_legacy_wal_tmp_is_swept() {
     let f = fx();
     let wal_tmp = crate::persist::tmp_path(&f.wal);
     fs::write(&wal_tmp, b"x").unwrap();
-    remove_recovery_artifacts(&f.cp).unwrap();
+    remove_recovery_artifacts(&f.cp).into_result().unwrap();
     assert!(!wal_tmp.exists());
 }
 
@@ -1605,7 +1607,7 @@ fn the_marker_and_its_tmp_survive_the_sweep() {
     let tmp = marker_tmp(&f);
     fs::write(&marker, b"m").unwrap();
     fs::write(&tmp, b"t").unwrap();
-    remove_recovery_artifacts(&f.cp).unwrap();
+    remove_recovery_artifacts(&f.cp).into_result().unwrap();
     assert!(marker.exists());
     assert!(tmp.exists());
 }
@@ -1629,7 +1631,7 @@ fn a_listing_failure_is_an_error_and_fixed_names_are_still_removed() {
         eprintln!("skipping: directory permissions are not enforced here");
         return;
     }
-    let result = remove_recovery_artifacts(&f.cp);
+    let result = remove_recovery_artifacts(&f.cp).into_result();
     fs::set_permissions(&parent, original).unwrap();
 
     let msg = result.unwrap_err().to_string();
@@ -1655,7 +1657,7 @@ fn files_that_are_not_ours_are_left_alone() {
     for name in others {
         fs::write(f.cp.with_file_name(name), b"x").unwrap();
     }
-    remove_recovery_artifacts(&f.cp).unwrap();
+    remove_recovery_artifacts(&f.cp).into_result().unwrap();
     for name in others {
         assert!(f.cp.with_file_name(name).exists(), "{name} is not ours");
     }
@@ -1711,7 +1713,7 @@ fn a_name_that_is_not_utf8_is_swept() {
     let odd =
         f.cp.with_file_name(OsStr::from_bytes(b"user_history.lxud.corrupt-\xff"));
     fs::write(&odd, b"x").unwrap();
-    remove_recovery_artifacts(&f.cp).unwrap();
+    remove_recovery_artifacts(&f.cp).into_result().unwrap();
     assert!(!odd.exists());
 }
 
@@ -1724,7 +1726,10 @@ fn a_symlink_member_is_unlinked_but_reported_as_left() {
     let link = f.cp.with_file_name("user_history.lxud.corrupt-1");
     std::os::unix::fs::symlink(&target, &link).unwrap();
 
-    let msg = remove_recovery_artifacts(&f.cp).unwrap_err().to_string();
+    let msg = remove_recovery_artifacts(&f.cp)
+        .into_result()
+        .unwrap_err()
+        .to_string();
     assert!(fs::symlink_metadata(&link).is_err(), "the link itself goes");
     assert_eq!(fs::read(&target).unwrap(), b"user text", "target untouched");
     assert!(msg.contains("user_history.lxud.corrupt-1"), "{msg}");
@@ -1736,10 +1741,13 @@ fn the_error_names_what_is_left_and_how_many() {
     let f = fx();
     stubborn(&f.cp.with_file_name("user_history.lxud.corrupt-1"));
     stubborn(&f.cp.with_file_name("user_history.lxud.corrupt-2"));
-    let msg = remove_recovery_artifacts(&f.cp).unwrap_err().to_string();
-    assert!(msg.contains("2 recovery artifact(s) remain"), "{msg}");
+    let msg = remove_recovery_artifacts(&f.cp)
+        .into_result()
+        .unwrap_err()
+        .to_string();
+    assert!(msg.contains("2 file(s) remain"), "{msg}");
     assert!(
-        msg.contains("(first error: "),
+        msg.contains("(non-empty directory)"),
         "the cause is reported too: {msg}"
     );
     assert!(msg.contains("user_history.lxud.corrupt-1"), "{msg}");
@@ -1752,7 +1760,7 @@ fn an_empty_family_sweeps_clean_and_the_dir_sync_is_not_observable() {
     // not reach the disk is not visible from a test: a mutation removing the
     // call is undetectable by design. Carried by review.
     let f = fx();
-    remove_recovery_artifacts(&f.cp).unwrap();
+    remove_recovery_artifacts(&f.cp).into_result().unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -2923,4 +2931,208 @@ fn a_v1_backup_of_a_stale_checkpoint_survives_the_gc_that_follows() {
     let (_, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
     assert!(report.migrated_from_v1);
     assert_eq!(fs::read(v1_backup_path(&f.cp)).unwrap(), v1_bytes);
+}
+
+// ---------------------------------------------------------------------------
+// T11: a wipe that committed without finishing (#432)
+//
+// The states below are written directly, as a crash would leave them.
+// ---------------------------------------------------------------------------
+
+/// Everything a wipe erases besides the WAL, holding stand-ins for user text.
+fn plant_wipe_targets(f: &Fx) -> Vec<PathBuf> {
+    let targets = vec![
+        super::commit_log::path_for(&f.cp),
+        v1_backup_path(&f.cp),
+        f.cp.with_file_name("user_history.lxud.corrupt-100"),
+        f.cp.with_file_name("user_history.lxud.wal.corrupt-101"),
+        f.cp.with_file_name("user_history.lxud.tmp"),
+        f.cp.with_file_name("user_history.lxud.wal.tmp"),
+        f.cp.with_file_name("user_history.tmp"),
+    ];
+    for t in &targets {
+        fs::write(t, b"user text").unwrap();
+    }
+    targets
+}
+
+/// A marked checkpoint holding `learned`, as a compaction after the wipe's
+/// commit point would have written it.
+fn marked_checkpoint(f: &Fx, applied_seq: u64, learned: &[(&str, &str)]) {
+    let mut h = UserHistory::wiped(applied_seq);
+    for p in learned {
+        h.record_at(&seg(*p), T0);
+    }
+    h.save(&f.cp).unwrap();
+}
+
+fn wal_frames(f: &Fx, pairs: &[(&str, &str)]) {
+    let mut wal = HistoryWal::new(&f.cp);
+    for p in pairs {
+        wal.append(&seg(*p), T0).unwrap();
+    }
+}
+
+fn is_marked(f: &Fx) -> bool {
+    UserHistory::open(&f.cp).unwrap().wipe_pending()
+}
+
+fn wipe_of(f: &Fx) -> Option<super::wipe::WipeOutcome> {
+    open_report_of(f).wipe
+}
+
+#[test]
+fn t11_a_marked_start_erases_every_target_and_keeps_the_checkpoint() {
+    let f = fx();
+    // Frames on both sides of applied_seq: neither kind may come back.
+    wal_frames(&f, &[A, B]);
+    marked_checkpoint(&f, 1, &[C]);
+    let targets = plant_wipe_targets(&f);
+
+    let (h, mut wal, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    assert_contents(&h, &[C], &[A, B]);
+    for t in &targets {
+        assert!(!t.exists(), "{} survived", t.display());
+    }
+    assert_eq!(fs::read(&f.wal).unwrap(), WAL_HEADER);
+    assert!(!h.wipe_pending() && !is_marked(&f));
+    assert!(!report.is_clean(), "a resumed wipe is worth a log line");
+    let wipe = report.wipe.unwrap();
+    assert!(wipe.finished && !wipe.appends_suspended);
+    assert_eq!(wipe.problem, None);
+    wal.append(&seg(D), T0).unwrap();
+    drop(wal);
+
+    // Done is done: the next start erases nothing.
+    let targets = plant_wipe_targets(&f);
+    let (h, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    assert_contents(&h, &[C, D], &[A, B]);
+    assert!(report.wipe.is_none() && report.is_clean());
+    assert!(targets.iter().all(|t| t.exists()));
+}
+
+#[test]
+fn t11_without_the_mark_nothing_is_erased() {
+    let f = fx();
+    wal_frames(&f, &[A]);
+    let mut empty = UserHistory::new();
+    empty.advance_applied_seq(1);
+    empty.save(&f.cp).unwrap();
+    let targets = plant_wipe_targets(&f);
+    assert!(wipe_of(&f).is_none());
+    for t in &targets {
+        assert!(t.exists(), "{} was erased", t.display());
+    }
+}
+
+#[test]
+fn t11_a_mark_that_fails_the_crc_is_no_mark() {
+    let f = fx();
+    build_v2_state(&f, false);
+    let targets = plant_wipe_targets(&f);
+    let mut bytes = fs::read(&f.cp).unwrap();
+    bytes[5] |= 1;
+    fs::write(&f.cp, bytes).unwrap();
+    let report = open_report_of(&f);
+    assert_eq!(report.checkpoint_state, CheckpointState::Quarantined);
+    assert!(report.wipe.is_none());
+    assert!(targets.iter().all(|t| t.exists()));
+}
+
+#[test]
+fn t11_an_unreadable_wal_is_erased_not_quarantined() {
+    let f = fx();
+    marked_checkpoint(&f, 0, &[]);
+    fs::write(&f.wal, b"LXWL\xffnot a version we know").unwrap();
+    let report = open_report_of(&f);
+    assert!(!report.data_loss_suspected());
+    assert_eq!(quarantine_count(&f), 0);
+    assert_eq!(fs::read(&f.wal).unwrap(), WAL_HEADER);
+}
+
+#[test]
+fn t11_a_link_is_reported_once_and_does_not_hold_the_wipe_open() {
+    let f = fx();
+    wal_frames(&f, &[A]);
+    let (target, bytes) = wal_lookalike(&f);
+    fs::remove_file(&f.wal).unwrap();
+    std::os::unix::fs::symlink(&target, &f.wal).unwrap();
+    marked_checkpoint(&f, 0, &[]);
+
+    let wipe = wipe_of(&f).unwrap();
+    assert!(wipe.finished && !wipe.appends_suspended);
+    assert!(wipe.problem.unwrap().contains("link target kept"));
+    assert_eq!(fs::read(&target).unwrap(), bytes);
+    assert!(wipe_of(&f).is_none());
+}
+
+#[test]
+fn t11_a_wipe_whose_end_cannot_be_saved_stays_marked() {
+    let f = fx();
+    marked_checkpoint(&f, 0, &[A]);
+    let tmp = crate::persist::tmp_path(&f.cp);
+    stubborn(&tmp);
+    for _ in 0..2 {
+        let (h, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+        let wipe = report.wipe.unwrap();
+        assert!(!wipe.finished && wipe.appends_suspended);
+        assert!(h.wipe_pending(), "memory keeps the mark the disk still has");
+        assert!(is_marked(&f));
+        assert_contents(&h, &[A], &[]);
+    }
+    fs::remove_dir_all(&tmp).unwrap();
+    assert!(wipe_of(&f).unwrap().finished);
+    assert!(!is_marked(&f));
+}
+
+#[test]
+fn t11_an_unconfirmed_end_finishes_but_keeps_appends_off() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    marked_checkpoint(&f, 0, &[]);
+    let dir = f.cp.parent().unwrap();
+    // No read: the save's rename works, opening the directory to sync it fails.
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let enforced = fs::read_dir(dir).is_err();
+    let outcome = super::wipe::settle(&f.cp, Leftovers::default(), || {
+        UserHistory::wiped(0).to_bytes_wipe_finished()
+    });
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if !enforced {
+        eprintln!("skipping: directory permissions are not enforced here");
+        return;
+    }
+    assert!(outcome.finished && outcome.appends_suspended);
+    assert_eq!(outcome.problem, None);
+    assert!(!is_marked(&f));
+}
+
+#[test]
+fn t11_an_unflushed_claim_predates_the_wipe_but_a_lost_one_may_not() {
+    // applied_seq 0 under a witness of 5: nothing but the mark settles it.
+    let f = fx();
+    marked_checkpoint(&f, 0, &[A]);
+    write_marker(&f, DeletionBreach::Unflushed { seq: 5 });
+    let report = open_report_of(&f);
+    assert!(!report.deletion_lost && !report.deletion_pending_checkpoint);
+    assert_eq!(marker_claim(&f.cp), None);
+
+    let f = fx();
+    marked_checkpoint(&f, 0, &[A]);
+    write_marker(&f, DeletionBreach::Lost);
+    assert!(open_report_of(&f).deletion_lost);
+}
+
+#[test]
+fn t11_offline_readers_skip_the_wal_and_change_nothing() {
+    let f = fx();
+    wal_frames(&f, &[A]);
+    marked_checkpoint(&f, 0, &[B]);
+    let before = (fs::read(&f.cp).unwrap(), fs::read(&f.wal).unwrap());
+    let (h, _) = super::wal::open_with_wal(&f.cp, super::now_epoch()).unwrap();
+    assert_contents(&h, &[B], &[A]);
+    assert_eq!(
+        before,
+        (fs::read(&f.cp).unwrap(), fs::read(&f.wal).unwrap())
+    );
 }

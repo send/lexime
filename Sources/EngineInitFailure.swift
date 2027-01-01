@@ -36,6 +36,11 @@ enum EngineInitFailure {
     /// which makes the claim false rather than stale — and both go through
     /// `EngineControlService.retractRowIfSettled()`.
     case historyDeletionLost(detail: String)
+    /// A full wipe from an earlier session stopped partway and this startup
+    /// could not finish it: files holding input the user asked to erase are
+    /// still on disk. Nothing retries it before the next start, so it latches;
+    /// wiping again with success retires it.
+    case historyWipeIncomplete(detail: String)
     /// Custom settings.toml exists but failed to parse (defaults in effect).
     case customSettings(detail: String)
     /// Custom romaji.toml exists but could not be used (the embedded table is

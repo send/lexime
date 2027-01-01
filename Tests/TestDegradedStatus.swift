@@ -126,6 +126,20 @@ func testDegradedStatus() {
             if case .historyDataLoss = $0 { return true } else { return false }
         },
         "an unrelated latched failure survives a history wipe")
+
+    // S6 (#432). An unfinished wipe is its own fact: beside a quarantine and a
+    // lost deletion, and not worded like either.
+    let withWipe = EngineContainer.historyFailures(
+        deletionLost: true, dataLossSuspected: true, detail: "d", deletionDetail: "x",
+        incompleteWipe: "1 file(s) remain: a")
+    assertEqual(withWipe.count, 3, "an unfinished wipe masks nothing and is not masked")
+    assertEqual(
+        Set(withWipe.map { DegradedStatus.title(for: $0) }).count, 3,
+        "the three rows read differently")
+    let wiped = EngineContainer(
+        engine: nil, dictionary: nil, history: nil, userDict: nil, initFailures: withWipe)
+    wiped.retractWipeIncompleteRow()
+    assertEqual(wiped.initFailures.count, 2, "a completed wipe retires only its own row")
 }
 
 func testHistoryDurabilityFFI() {

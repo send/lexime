@@ -35,7 +35,7 @@ use bincode::Options as _;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
-use crate::persist::bincode_reader;
+use crate::persist::{bincode_reader, remove_name, Removed};
 
 use super::UserHistory;
 
@@ -313,6 +313,14 @@ pub struct HistoryWal {
     /// `OpenReport::appends_frozen` from `is_frozen()` once, after every
     /// branch has run, instead of asking each branch to record it.
     frozen: bool,
+    /// Appends are refused because a full wipe has not finished
+    /// ([`super::wipe`]): the next start erases this file unread, so a frame
+    /// written now would be learning it destroys.
+    ///
+    /// Separate from `frozen`, which is about the file's *form* and is lifted
+    /// by any successful truncation — including the one a compaction runs while
+    /// another wipe target still resists erasure.
+    suspended: bool,
 }
 
 impl HistoryWal {
@@ -332,6 +340,7 @@ impl HistoryWal {
             last_appended_seq: 0,
             frames_since_barrier: 0,
             frozen: false,
+            suspended: false,
         }
     }
 
@@ -352,6 +361,12 @@ impl HistoryWal {
         origin: CheckpointOrigin,
         now: u64,
     ) -> io::Result<ReplaySummary> {
+        if history.wipe_pending() {
+            // Pre-wipe frames the next engine start erases unread; an offline
+            // reader must not bring them back either.
+            self.adopt_empty(history.applied_seq());
+            return Ok(ReplaySummary::default());
+        }
         let data = match fs::read(&self.wal_path) {
             Ok(d) => d,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -471,6 +486,11 @@ impl HistoryWal {
     ///   durability is the operation's contract. The frame remains appended
     ///   and must be covered by the caller (variant docs).
     pub fn append_record(&mut self, record: &WalRecord) -> Result<u64, AppendError> {
+        if self.suspended {
+            return Err(
+                io::Error::other("WAL appends are suspended until the wipe finishes").into(),
+            );
+        }
         if self.is_frozen() {
             return Err(io::Error::other(
                 "WAL file is not in appendable v2 form (pending compaction)",
@@ -570,12 +590,54 @@ impl HistoryWal {
     /// count. Call only after a checkpoint covering its frames is durable.
     pub fn truncate_wal(&mut self) -> io::Result<()> {
         self.io.truncate_to_header()?;
+        self.note_emptied();
+        Ok(())
+    }
+
+    /// The file holds no frames any more and can be appended to (an absent one
+    /// is created by the next append).
+    fn note_emptied(&mut self) {
         self.entry_count = 0;
         self.wal_bytes = WAL_HEADER_LEN as u64;
         self.frames_since_barrier = 0;
         self.last_appended_seq = 0;
         self.set_frozen(false);
-        Ok(())
+    }
+
+    /// Get rid of the frames for a full wipe: truncate, or failing that unlink
+    /// the name, which works where the file itself is unwritable or a link.
+    ///
+    /// Only a wipe may unlink. Its empty checkpoint is already on disk, so
+    /// nothing in this file is needed; a compaction that cannot truncate keeps
+    /// the file and reports instead.
+    pub(super) fn erase(&mut self) -> io::Result<Removed> {
+        let Err(truncate_err) = self.truncate_wal() else {
+            return Ok(Removed::Gone);
+        };
+        warn!("wipe: WAL truncation failed ({truncate_err}); unlinking it instead");
+        // `truncate_to_header` dropped its handle before failing, so no later
+        // append can reach the unlinked inode.
+        match remove_name(&self.wal_path) {
+            Ok(found @ (Removed::Gone | Removed::Link)) => {
+                self.note_emptied();
+                Ok(found)
+            }
+            Ok(Removed::OccupiedDir) => {
+                self.freeze();
+                Ok(Removed::OccupiedDir)
+            }
+            Err(unlink_err) => {
+                warn!("wipe: WAL unlink also failed: {unlink_err}");
+                self.freeze();
+                Err(truncate_err)
+            }
+        }
+    }
+
+    /// Refuse or accept appends around a wipe (see the `suspended` field docs).
+    /// The commit log has a twin; change both together.
+    pub fn set_suspended(&mut self, suspended: bool) {
+        self.suspended = suspended;
     }
 
     /// Conditional truncation (§5.3): frames may be destroyed only when the
