@@ -3136,3 +3136,49 @@ fn t11_offline_readers_skip_the_wal_and_change_nothing() {
         (fs::read(&f.cp).unwrap(), fs::read(&f.wal).unwrap())
     );
 }
+
+// --- T12: wiping a history that could not be opened (#433) ---
+
+#[test]
+fn t12_an_unopened_history_is_erased_from_its_path() {
+    let f = fx();
+    wal_frames(&f, &[A, B]);
+    let mut h = UserHistory::new();
+    h.record_at(&seg(C), T0);
+    h.save(&f.cp).unwrap();
+    let targets = plant_wipe_targets(&f);
+    write_marker(&f, DeletionBreach::Unflushed { seq: 5 });
+
+    let outcome = super::wipe::erase_unopened(&f.cp).unwrap();
+    assert!(outcome.finished && !outcome.appends_suspended);
+    assert_eq!(outcome.problem, None);
+    for t in &targets {
+        assert!(!t.exists(), "{} survived", t.display());
+    }
+    assert!(!is_marked(&f));
+    let (h, _, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    assert_contents(&h, &[], &[A, B, C]);
+    assert!(report.is_clean(), "no claim outlives the wipe: {report:?}");
+}
+
+#[test]
+fn t12_what_it_could_not_erase_is_left_to_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    wal_frames(&f, &[A]);
+    let dir = f.cp.parent().unwrap();
+    // Unlistable: an artifact may be there, so the wipe cannot be finished.
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o300)).unwrap();
+    let enforced = fs::read_dir(dir).is_err();
+    let outcome = super::wipe::erase_unopened(&f.cp);
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if !enforced {
+        eprintln!("skipping: directory permissions are not enforced here");
+        return;
+    }
+    let outcome = outcome.unwrap();
+    assert!(!outcome.finished && outcome.problem.is_some());
+    assert!(is_marked(&f));
+    let wipe = wipe_of(&f).expect("the next start goes on with it");
+    assert!(wipe.finished && wipe.problem.is_none());
+}

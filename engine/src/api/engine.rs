@@ -1,4 +1,7 @@
+use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::user_history::wipe;
 
 use super::session::LexSessionEvents;
 use super::{
@@ -11,6 +14,8 @@ pub struct LexEngine {
     dict: Arc<LexDictionary>,
     conn: Option<Arc<LexConnection>>,
     history: Option<Arc<LexUserHistory>>,
+    /// Where the history is, for wiping it when it could not be opened.
+    history_path: PathBuf,
     user_dict: Option<Arc<LexUserDictionary>>,
 }
 
@@ -21,12 +26,14 @@ impl LexEngine {
         dict: Arc<LexDictionary>,
         conn: Option<Arc<LexConnection>>,
         history: Option<Arc<LexUserHistory>>,
+        history_path: String,
         user_dict: Option<Arc<LexUserDictionary>>,
     ) -> Arc<Self> {
         Arc::new(Self {
             dict,
             conn,
             history,
+            history_path: history_path.into(),
             user_dict,
         })
     }
@@ -77,11 +84,11 @@ impl LexEngine {
     fn clear_history(&self) -> Result<(), LexError> {
         match &self.history {
             Some(h) => h.clear_impl(),
-            // Not `Ok`: nothing was cleared, and the caller would report a wipe
-            // that did not happen.
-            None => Err(LexError::Io {
-                msg: "learning history is not open; nothing was cleared".to_string(),
-            }),
+            // It could not be opened, so nothing in this process writes to it.
+            None => match wipe::erase_unopened(&self.history_path)?.problem {
+                None => Ok(()),
+                Some(msg) => Err(LexError::Io { msg }),
+            },
         }
     }
 }
@@ -90,15 +97,60 @@ impl LexEngine {
 mod tests {
     use super::*;
     use crate::dict::CompositeDictionary;
+    use crate::user_history::recovery::open_recovering;
+    use crate::user_history::wal::{HistoryWal, WalRecord};
+    use crate::user_history::UserHistory;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
 
-    #[test]
-    fn clear_history_without_an_open_history_is_an_error() {
-        // Nothing was cleared, so reporting Ok would tell the user a wipe
-        // happened that did not.
+    fn engine_without_history(path: &Path) -> Arc<LexEngine> {
         let dict = Arc::new(LexDictionary {
             inner: Arc::new(CompositeDictionary::new(Vec::new())),
         });
-        let engine = LexEngine::new(dict, None, None, None);
-        assert!(matches!(engine.clear_history(), Err(LexError::Io { .. })));
+        LexEngine::new(dict, None, None, path.display().to_string(), None)
+    }
+
+    #[test]
+    fn clear_history_erases_a_history_that_could_not_be_opened() {
+        for unreadable in ["history.lxud", "history.lxud.wal"] {
+            let dir = tempfile::tempdir().unwrap();
+            let cp = dir.path().join("history.lxud");
+            {
+                let mut h = UserHistory::new();
+                h.record_at(&[("きょう".into(), "今日".into())], 1_700_000_000);
+                h.save(&cp).unwrap();
+                let record = WalRecord::Committed {
+                    segments: vec![("あす".into(), "明日".into())],
+                    timestamp: 1_700_000_000,
+                };
+                HistoryWal::new(&cp).append_record(&record).unwrap();
+            }
+            let blocked = cp.with_file_name(unreadable);
+            std::fs::set_permissions(&blocked, PermissionsExt::from_mode(0o000)).unwrap();
+            if std::fs::read(&blocked).is_ok() {
+                eprintln!("skipping: file permissions are not enforced here");
+                return;
+            }
+            assert!(open_recovering(&cp, 0).is_err(), "{unreadable}");
+
+            engine_without_history(&cp).clear_history().unwrap();
+
+            let (history, _, report) = open_recovering(&cp, 0).unwrap();
+            assert!(report.is_clean(), "{unreadable}: {report:?}");
+            assert!(history.unigrams().next().is_none());
+        }
+    }
+
+    #[test]
+    fn clear_history_that_cannot_start_is_an_error() {
+        // The checkpoint's name is taken by something a rename cannot replace.
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        std::fs::create_dir(&cp).unwrap();
+        std::fs::write(cp.join("inside"), b"x").unwrap();
+        let wal = cp.with_file_name("history.lxud.wal");
+        std::fs::write(&wal, b"frames").unwrap();
+        assert!(engine_without_history(&cp).clear_history().is_err());
+        assert!(wal.exists(), "nothing is erased before the commit point");
     }
 }
