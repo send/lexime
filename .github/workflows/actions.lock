@@ -6,28 +6,28 @@ workflows:
     '.github/workflows/audit-canary.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
-        - 'jdx/mise-action@v5.6.2'
+        - 'jdx/mise-action@v5.7.0'
         - 'send/setup-shoutx@4d56952710c9e225285e0474b381d6a10f4d3fdd'
         - 'swatinem/rust-cache@v2.9.3'
-        - 'taiki-e/install-action@v2.91.4'
+        - 'taiki-e/install-action@v2.91.9'
     '.github/workflows/ci.yml':
         - 'actions/cache@v6.1.0'
         - 'actions/checkout@v7.0.1'
         - 'dorny/paths-filter@v4.0.3'
         - 'dtolnay/rust-toolchain@v1'
         - 'github/gh-actions-lock@verify/v0.5.1'
-        - 'jdx/mise-action@v5.6.2'
+        - 'jdx/mise-action@v5.7.0'
         - 'send/setup-shoutx@4d56952710c9e225285e0474b381d6a10f4d3fdd'
         - 'swatinem/rust-cache@v2.9.3'
-        - 'taiki-e/install-action@v2.91.4'
+        - 'taiki-e/install-action@v2.91.9'
     '.github/workflows/claude.yml':
         - 'actions/checkout@v7.0.1'
         - 'anthropics/claude-code-action@v1.0.298'
-        - 'jdx/mise-action@v5.6.2'
+        - 'jdx/mise-action@v5.7.0'
     '.github/workflows/lint-canary.yml':
         - 'actions/checkout@v7.0.1'
         - 'dtolnay/rust-toolchain@v1'
-        - 'jdx/mise-action@v5.6.2'
+        - 'jdx/mise-action@v5.7.0'
         - 'send/setup-shoutx@4d56952710c9e225285e0474b381d6a10f4d3fdd'
 dependencies:
     'actions/cache@v6.1.0':
@@ -62,9 +62,9 @@ dependencies:
         commit: 'sha1-5fa07d19c267d19e29f4341f10fdf7f516375038'
         owner_id: 9919
         repo_id: 1217640442
-    'jdx/mise-action@v5.6.2':
-        ref: 'v5.6.2'
-        commit: 'sha1-409a78585f16b1cb5a75497118d8054c35839b01'
+    'jdx/mise-action@v5.7.0':
+        ref: 'v5.7.0'
+        commit: 'sha1-c722c743dbd892aaee8cd40b27c07c71f159aa28'
         owner_id: 216188
         repo_id: 738284564
     'oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6':
@@ -82,8 +82,8 @@ dependencies:
         commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
         owner_id: 580492
         repo_id: 298565987
-    'taiki-e/install-action@v2.91.4':
-        ref: 'v2.91.4'
-        commit: 'sha1-17db32337b3715288dea8304bf85edea507ed2df'
+    'taiki-e/install-action@v2.91.9':
+        ref: 'v2.91.9'
+        commit: 'sha1-22bcfa50df7492e061fabef284e558f934ac863e'
         owner_id: 43724913
         repo_id: 442947557
