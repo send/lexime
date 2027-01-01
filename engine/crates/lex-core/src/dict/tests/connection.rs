@@ -43,9 +43,8 @@ fn test_serialize_roundtrip() {
 
 #[test]
 fn test_file_roundtrip() {
-    let dir = std::env::temp_dir().join("lexime_test_conn");
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("test.conn");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.conn");
 
     let m = sample_matrix();
     m.save(&path).unwrap();
@@ -53,8 +52,6 @@ fn test_file_roundtrip() {
     let m2 = ConnectionMatrix::open(&path).unwrap();
     assert_eq!(m2.num_ids(), 3);
     assert_eq!(m.cost(1, 2), m2.cost(1, 2));
-
-    fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

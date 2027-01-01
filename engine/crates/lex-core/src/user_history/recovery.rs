@@ -17,7 +17,8 @@
 //! has not entered its mutex yet and no session can reach it. That is the
 //! standing exemption for the one write it makes to the unpersisted-deletion
 //! marker, which everywhere else in the engine happens only under the wal mutex
-//! (the mutex is what makes a raise and a cover unable to interleave). A future
+//! (the mutex is what makes a raise and a cover unable to interleave), or where
+//! nobody has the history open at all ([`super::wipe::erase_unopened`]). A future
 //! path that re-opens a *live* history would break the exemption, not merely
 //! bend it. This function removes the marker on two grounds and no others: a
 //! *durable checkpoint* on disk already covers the witness — including the one

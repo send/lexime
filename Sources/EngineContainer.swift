@@ -257,7 +257,9 @@ final class EngineContainer {
 
         let engine: LexEngine?
         if let dict {
-            engine = LexEngine(dict: dict, conn: conn, history: history, userDict: userDict)
+            engine = LexEngine(
+                dict: dict, conn: conn, history: history, historyPath: historyPath,
+                userDict: userDict)
         } else {
             engine = nil
         }

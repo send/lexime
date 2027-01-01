@@ -161,9 +161,9 @@ struct DeveloperSettingsView: View {
         var problems: [String] = []
 
         // 1. Clear learning history via engine (empty-checkpoint protocol).
-        //    An error means input may still be on disk: the history was not
-        //    open, the clear failed before anything was erased, or some
-        //    physical scrub could not complete. Surface it instead of
+        //    An error means input may still be on disk: the clear failed
+        //    before anything was erased, or some physical scrub could not
+        //    complete. Surface it instead of
         //    restarting as if the wipe were done — an incomplete privacy wipe
         //    must never be silent.
         do {

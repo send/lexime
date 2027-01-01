@@ -605,16 +605,24 @@ impl HistoryWal {
     }
 
     /// Get rid of the frames for a full wipe: truncate, or failing that unlink
-    /// the name, which works where the file itself is unwritable or a link.
+    /// the name, which works where the file itself is unwritable or a link. A
+    /// file that was emptied but cannot be read back goes the same way: it
+    /// would keep the next start from opening the history.
     ///
     /// Only a wipe may unlink. Its empty checkpoint is already on disk, so
     /// nothing in this file is needed; a compaction that cannot truncate keeps
     /// the file and reports instead.
     pub(super) fn erase(&mut self) -> io::Result<Removed> {
-        let Err(truncate_err) = self.truncate_wal() else {
+        let emptied =
+            self.truncate_wal()
+                .and_then(|()| match crate::persist::open_regular(&self.wal_path) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                    _ => Ok(()),
+                });
+        let Err(truncate_err) = emptied else {
             return Ok(Removed::Gone);
         };
-        warn!("wipe: WAL truncation failed ({truncate_err}); unlinking it instead");
+        warn!("wipe: no empty, readable WAL ({truncate_err}); unlinking it instead");
         // `truncate_to_header` dropped its handle before failing, so no later
         // append can reach the unlinked inode.
         match remove_name(&self.wal_path) {
@@ -733,8 +741,8 @@ impl HistoryWal {
 
     /// Mark the on-disk file as not being in appendable v2 form (see the
     /// `frozen` field docs). Used by recovery when a repair fails, and by
-    /// [`Self::erase`] when the file can be neither truncated nor removed: appends must not land
-    /// after bytes replay cannot read.
+    /// [`Self::erase`] when the file can be neither truncated nor removed:
+    /// appends must not land after bytes replay cannot read.
     pub fn freeze(&mut self) {
         self.set_frozen(true);
     }

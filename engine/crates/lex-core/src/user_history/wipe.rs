@@ -1,5 +1,6 @@
-//! The physical half of a full wipe (`clear`), shared by the engine's `clear`
-//! and by the start that finishes an interrupted one.
+//! The physical half of a full wipe (`clear`), shared by the engine's `clear`,
+//! by the start that finishes an interrupted one, and by the wipe of a history
+//! that could not be opened ([`erase_unopened`]).
 //!
 //! A wipe commits by saving an empty checkpoint, and only then erases the files
 //! that still hold the erased input: the commit log, the recovery artifacts and
@@ -29,9 +30,11 @@ use tracing::warn;
 
 use crate::persist::{self, AtomicWrite, Removed};
 
-use super::commit_log::CommitLog;
+use super::commit_log::{self, CommitLog};
+use super::deletion_marker;
 use super::recovery::remove_recovery_artifacts;
 use super::wal::HistoryWal;
+use super::UserHistory;
 
 /// What a wipe could not erase, by why — the reason decides whether trying
 /// again can help.
@@ -145,7 +148,8 @@ pub fn suspend_appends(wal: &mut HistoryWal, commit_log: &mut CommitLog, suspend
 ///
 /// Every step runs whatever the earlier ones did: each file holds user text and
 /// they are independent of each other. The WAL goes last because it is the one
-/// target an older build's start would scrub as well.
+/// target an older build's start would scrub as well (not after
+/// [`erase_unopened`], which cannot name a seq that covers it).
 ///
 /// The directory is fsynced at the end even when something is left, and only
 /// logged on failure: an unlink that rolls back after a crash puts the erased
@@ -205,4 +209,31 @@ pub fn settle(
             }))
         }
     }
+}
+
+/// Wipe a history nobody has open, from its path alone: the one that could not
+/// be read at startup (#433). Nothing here needs reading it: the checkpoint is
+/// replaced by name and the rest is unlinked.
+///
+/// `Err` means the commit point was not reached and nothing changed. The caller
+/// must know that this process has no `HistoryWal` or `CommitLog` on the path;
+/// that no other process does is the standing one-writer-per-path assumption.
+pub fn erase_unopened(checkpoint_path: &Path) -> io::Result<WipeOutcome> {
+    // The highest seq in the WAL is unknown, and 0 is fine: while the mark
+    // stands the WAL is not read, and the mark goes only after the WAL has. A
+    // build that does not know the mark would replay it, though, if the user
+    // went back to one before the next start finished the wipe (SPEC §保存).
+    let empty = UserHistory::wiped(0);
+    empty.save(checkpoint_path)?;
+    // Before the mark goes: an `Unflushed` left behind would outrank seq 0 at
+    // the next start and report a deletion this wipe made moot. It holds no
+    // user text, so a failure does not hold the wipe open.
+    if !deletion_marker::remove(checkpoint_path) {
+        warn!("wipe: the deletion marker could not be removed; the next start may report it");
+    }
+    let mut wal = HistoryWal::new(checkpoint_path);
+    let left = erase_rest(&mut wal, commit_log::erase_file(checkpoint_path));
+    Ok(settle(checkpoint_path, left, || {
+        empty.to_bytes_wipe_finished()
+    }))
 }
