@@ -105,7 +105,7 @@ version = "0.19.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.cc]]
-version = "1.14.0"
+version = "1.15.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.cfg-if]]
@@ -285,7 +285,7 @@ version = "0.2.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.libc]]
-version = "0.2.191"
+version = "0.2.192"
 criteria = "safe-to-deploy"
 
 [[exemptions.linux-raw-sys]]
@@ -433,7 +433,7 @@ version = "2.1.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustix]]
-version = "1.1.6"
+version = "1.1.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
@@ -513,7 +513,7 @@ version = "0.4.12"
 criteria = "safe-to-deploy"
 
 [[exemptions.smallvec]]
-version = "1.16.6"
+version = "1.16.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.smawk]]
@@ -541,11 +541,11 @@ version = "0.16.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror]]
-version = "2.0.21"
+version = "2.0.24"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror-impl]]
-version = "2.0.21"
+version = "2.0.24"
 criteria = "safe-to-deploy"
 
 [[exemptions.thread_local]]
