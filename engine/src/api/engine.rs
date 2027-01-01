@@ -151,6 +151,23 @@ mod tests {
         let wal = cp.with_file_name("history.lxud.wal");
         std::fs::write(&wal, b"frames").unwrap();
         assert!(engine_without_history(&cp).clear_history().is_err());
-        assert!(wal.exists(), "nothing is erased before the commit point");
+        assert_eq!(
+            std::fs::read(&wal).unwrap(),
+            b"frames",
+            "nothing is erased before the commit point"
+        );
+    }
+
+    #[test]
+    fn clear_history_names_what_it_could_not_erase() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&target, b"kept").unwrap();
+        std::os::unix::fs::symlink(&target, cp.with_file_name("history.lxud.wal")).unwrap();
+        let Err(LexError::Io { msg }) = engine_without_history(&cp).clear_history() else {
+            panic!("the link's target still holds the input");
+        };
+        assert!(msg.contains("history.lxud.wal"), "{msg}");
     }
 }

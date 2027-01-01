@@ -733,8 +733,8 @@ impl HistoryWal {
 
     /// Mark the on-disk file as not being in appendable v2 form (see the
     /// `frozen` field docs). Used by recovery when a repair fails, and by
-    /// [`Self::erase`] when the file can be neither truncated nor removed: appends must not land
-    /// after bytes replay cannot read.
+    /// [`Self::erase`] when the file can be neither truncated nor removed:
+    /// appends must not land after bytes replay cannot read.
     pub fn freeze(&mut self) {
         self.set_frozen(true);
     }
