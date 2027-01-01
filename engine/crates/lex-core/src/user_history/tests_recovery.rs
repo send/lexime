@@ -3311,3 +3311,24 @@ fn t13_a_start_that_fails_on_the_wal_moves_no_checkpoint_aside() {
         assert!(report.data_loss_suspected(), "linked: {linked}");
     }
 }
+
+#[test]
+fn t13_a_wal_that_cannot_be_moved_aside_is_not_appended_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    fs::write(&f.wal, b"LXWLgarbage").unwrap();
+    let dir = f.cp.parent().unwrap();
+    // No name in the directory can be renamed or removed.
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let enforced = fs::write(dir.join("probe"), b"").is_err();
+    let (_, mut wal, report) = open_recovering(&f.cp, super::now_epoch()).unwrap();
+    let appended = wal.append(&seg(A), T0);
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    if !enforced {
+        eprintln!("skipping: directory permissions are not enforced here");
+        return;
+    }
+    assert_eq!(report.wal_state, WalState::Quarantined);
+    assert!(wal.is_frozen() && appended.is_err());
+    assert_eq!(fs::read(&f.wal).unwrap(), b"LXWLgarbage");
+}
