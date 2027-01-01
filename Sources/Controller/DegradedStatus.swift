@@ -7,9 +7,9 @@ import Foundation
 ///
 /// - `EngineInitFailure` latches. It records what went wrong while the engine
 ///   was starting, and nothing the *disk* does during the session retracts it.
-///   One row has an exception, and it is a user action rather than a recovery:
+///   Two rows have an exception, and it is a user action rather than a recovery:
 ///   `.historyDeletionLost` is retired by acknowledging it or by a wipe (see
-///   below).
+///   below). A wipe that succeeds also retires `.historyWipeIncomplete`.
 /// - `LexHistoryDurabilityIssue` is polled and clearable. A frozen WAL thaws
 ///   when a compaction restores appendable form; an unpersisted deletion is
 ///   covered by the next durable checkpoint. Folding these into `initFailures`
@@ -103,6 +103,10 @@ enum DegradedStatus {
             return NSLocalizedString(
                 "⚠️ 前回のセッションの削除が保存されていません（削除した内容が復元されている可能性があります。確認して再度削除してください）",
                 comment: "Degraded status: a deletion from a previous session never reached disk")
+        case .historyWipeIncomplete:
+            return NSLocalizedString(
+                "⚠️ 前回の初期化が完了していません（入力の記録が残っている可能性があります）",
+                comment: "Degraded status: an earlier full wipe is not complete")
         case .customSettings:
             return NSLocalizedString(
                 "⚠️ 設定ファイルの読み込みに失敗（デフォルト設定で動作中）",

@@ -11,7 +11,7 @@ use crate::user_history::commit_log::{Appended, CommitLog, PendingLines};
 use crate::user_history::deletion_marker::{self, DeletionBreach, MarkerState};
 use crate::user_history::recovery::{CheckpointState, OpenReport, WalState};
 use crate::user_history::wal::{AppendError, HistoryWal, WalRecord};
-use crate::user_history::UserHistory;
+use crate::user_history::{wipe, UserHistory};
 
 use super::{LexError, LexUserDictionary};
 
@@ -149,10 +149,9 @@ pub struct LexUserHistory {
     /// empty v2 checkpoint over the very same file, so its commit point
     /// supersedes the v1 bytes — deliberately; a wipe is a wipe — and a veto
     /// still keyed on the startup observation would go on refusing for the rest
-    /// of the process's life, including the heal `clear` posts for its own
-    /// failed physical steps. That leaves a frozen WAL and a half-finished wipe
-    /// with no retry short of a restart, on a path that deliberately does not
-    /// restart.
+    /// of the process's life, including the heal `clear` posts for a WAL it
+    /// could not empty. That leaves the erased input in a frozen file with no
+    /// retry short of a restart, on a path that deliberately does not restart.
     ///
     /// Set once at open, cleared once by the only other writer of the
     /// checkpoint path. Two readers, one cell: [`Self::run_compact_impl`]
@@ -386,6 +385,16 @@ pub struct LexHistoryOpenReport {
     /// outlives the gap between this report being built and something acting
     /// on it.
     pub deletion_lost: bool,
+    /// This startup went on with a wipe an earlier session left unfinished.
+    pub wipe_resumed: bool,
+    /// …and this, by file name, is still not erased. Latched like the other
+    /// startup facts: nothing retries it before the next start or the next
+    /// `clear`.
+    pub wipe_problem: Option<String>,
+    /// WAL and commit-log appends are off for this session because of a wipe;
+    /// learning reaches only the checkpoint. Log-only: commit-log lines missing
+    /// from a session are otherwise unexplained.
+    pub wipe_suspends_appends: bool,
     pub frames_replayed: u64,
     pub frames_skipped: u64,
     pub quarantined_paths: Vec<String>,
@@ -415,6 +424,9 @@ impl From<&OpenReport> for LexHistoryOpenReport {
             migration_failed: r.migration_failed,
             appends_frozen: r.appends_frozen,
             deletion_lost: r.deletion_lost,
+            wipe_resumed: r.wipe.is_some(),
+            wipe_problem: r.wipe.as_ref().and_then(|w| w.problem.clone()),
+            wipe_suspends_appends: r.wipe.as_ref().is_some_and(|w| w.appends_suspended),
             frames_replayed: r.frames_replayed,
             frames_skipped: r.frames_skipped,
             // Lossy on purpose: display-only, and a non-UTF-8 path must not
@@ -439,14 +451,19 @@ impl LexUserHistory {
         // startup, so learning never silently stops. Err = environmental
         // read failure only (EACCES etc.). Swift consumes the report via
         // `open_report()`; the logs here cover headless/CLI contexts.
-        let (history, wal, report) =
+        let (history, mut wal, report) =
             crate::user_history::recovery::open_recovering(cp, crate::user_history::now_epoch())?;
         if report.data_loss_suspected() {
             warn!("user history recovered with suspected data loss: {report:?}");
         } else if !report.is_clean() {
             tracing::info!("user history recovery events: {report:?}");
         }
-        let commit_log = CommitLog::open_lazy(cp);
+        let mut commit_log = CommitLog::open_lazy(cp);
+        wipe::suspend_appends(
+            &mut wal,
+            &mut commit_log,
+            report.wipe.as_ref().is_some_and(|w| w.appends_suspended),
+        );
         // A previous session's deletion that this startup's replay applied is
         // not settled: replay read the frame from the page cache, and the
         // flush that failed never happened. Seeding the ledger makes it what
@@ -1248,10 +1265,12 @@ impl LexUserHistory {
         }
     }
 
-    /// §5.5 clear: empty-checkpoint-first. The empty checkpoint (stamped
-    /// with the highest on-disk seq) is the commit point — once its rename
-    /// lands, every leftover frame replays as a skip and any crash
-    /// converges to an empty history. The v1 file-deletion protocol passed
+    /// §5.5 clear: empty-checkpoint-first. The empty checkpoint is the commit
+    /// point — once its rename lands, any crash converges to an empty history:
+    /// it carries the `wipe_pending` mark, so the next start erases whatever
+    /// this call did not get to ([`crate::user_history::wipe`]). Its
+    /// `applied_seq` covers every frame on disk, for a build that does not know
+    /// the mark and replays. The v1 file-deletion protocol passed
     /// through "checkpoint missing + WAL non-empty", a state replay can
     /// resurrect.
     pub(super) fn clear_impl(self: &Arc<Self>) -> Result<(), LexError> {
@@ -1274,8 +1293,14 @@ impl LexUserHistory {
         // Commit point. On Err nothing has changed — including
         // scrub_pending, so a pre-clear Tombstone's scrub request stays
         // posted for the next compaction.
-        let mut empty = UserHistory::new();
-        empty.advance_applied_seq(wal.last_appended_seq());
+        //
+        // The seq is the higher of the two: the file reports 0 once a
+        // compaction has truncated it, and going back would let the numbering
+        // restart below frames this history has already issued.
+        let seq = wal
+            .last_appended_seq()
+            .max(read_recover(&self.inner).applied_seq());
+        let empty = UserHistory::wiped(seq);
         empty.save(wal.checkpoint_path())?;
 
         // Consumed only after the commit point: the wipe supersedes every
@@ -1287,8 +1312,7 @@ impl LexUserHistory {
         // to prevent a compaction from doing — except here it is intended: a
         // wipe supersedes the history, including the copy nothing had migrated
         // yet. Leaving it set would refuse the heal this very call posts below
-        // when a physical step fails, so a partial wipe with a frozen WAL could
-        // never be retried in this process.
+        // for a WAL it could not empty.
         self.v1_checkpoint_retained.store(false, Ordering::SeqCst);
         // A wipe settles every claim before the cover, not after it: they said
         // an entry might be back, and now nothing is. Ordering matters — the
@@ -1321,17 +1345,14 @@ impl LexUserHistory {
         // one writer of, so a sweep unlinking it behind that would leave the
         // observation stale. It holds no user text (magic, version, flags, a
         // seq), which is also why its failure stays a log line rather than
-        // joining `deferred`.
+        // failing the wipe.
         self.cover_unpersisted(&wal, covered_gen);
         let marker_stuck = lock_recover(&self.claims).flushed != MarkerState::Absent;
 
-        // Physical deletions below are deferred-error: the logical clear is
-        // committed, so every step runs (the memory reset especially —
-        // bailing before it would let the next compaction re-persist the
-        // pre-clear state from memory), and the first failure is surfaced
-        // at the end.
-        let mut deferred: Option<LexError> = None;
-
+        // From here on the logical clear is committed, so every step runs (the
+        // memory reset especially — bailing before it would let the next
+        // compaction re-persist the pre-clear state from memory), and what
+        // could not be erased is surfaced at the end.
         {
             let mut h = write_recover(&self.inner);
             // applied_seq carries over (§5.5 step 5); next_seq in the wal
@@ -1347,57 +1368,48 @@ impl LexUserHistory {
         }
 
         // Lines staged before this point can never land after it (#313 /
-        // #287). Lock order: wal (held) -> commit_log.
-        if let Err(e) = lock_recover(&self.commit_log).wipe(&wal) {
-            deferred.get_or_insert(e.into());
-        }
-        // Privacy wipe: quarantined bytes, leftover temps and the v1
-        // migration backup must not survive a clear. Syncs the directory
-        // itself, so the unlinks above it are covered too.
-        if let Err(e) =
-            crate::user_history::recovery::remove_recovery_artifacts(wal.checkpoint_path())
-        {
-            warn!("clear: recovery-artifact removal failed: {e}");
-            deferred.get_or_insert(e.into());
-        }
+        // #287), and none at all until the wipe finishes: both in the section
+        // that erases the file. Lock order: wal (held) -> commit_log.
+        let log_left = {
+            let mut commit_log = lock_recover(&self.commit_log);
+            wipe::suspend_appends(&mut wal, &mut commit_log, true);
+            commit_log.wipe(&wal)
+        };
+        let left = wipe::erase_rest(&mut wal, log_left);
 
-        // WAL truncate last, on purpose. Of the physical artifacts, only the
-        // WAL has a startup backstop: recovery sees the skipped frames (the
-        // empty checkpoint covers them) and recommends a compaction that
-        // rewrites the file. A crash between the commit point and here leaves
-        // the one artifact the next start will scrub, not the commit-log or
-        // the recovery artifacts, which nothing revisits.
-        if let Err(e) = wal.truncate_wal() {
-            // The old frames remain on disk. They replay as skips (covered
-            // by the empty checkpoint), but a privacy wipe must not
-            // silently leave input strings behind — freeze appends (file
-            // state unknown) and surface the failure.
-            warn!("clear: WAL truncation failed: {e}");
-            wal.freeze();
-            deferred.get_or_insert(e.into());
+        // The mark leaves the disk first and memory second: were the save to
+        // fail after memory had forgotten it, the next compaction would write
+        // a checkpoint that forgets the wipe is unfinished. No lock on `inner`
+        // across the I/O; the wal mutex is what keeps the state still.
+        let outcome = wipe::settle(wal.checkpoint_path(), left, || {
+            read_recover(&self.inner).to_bytes_wipe_finished()
+        });
+        if outcome.finished {
+            write_recover(&self.inner).wipe_finished();
         }
+        wipe::suspend_appends(
+            &mut wal,
+            &mut lock_recover(&self.commit_log),
+            outcome.appends_suspended,
+        );
+        let wal_frozen = wal.is_frozen();
         drop(wal);
 
-        match deferred {
-            None => {
-                if marker_stuck {
-                    // Promptness only. Correctness is the commit-path
-                    // reconcile: the next commit retires this record whether or
-                    // not the compaction below ever runs. Without it a user who
-                    // wipes and then stops typing would keep a stale file until
-                    // they resumed — harmless, but a wipe should finish.
-                    self.spawn_compact();
-                }
-                Ok(())
-            }
-            Some(e) => {
-                // Partial physical failure: the logical clear is done
-                // (memory and checkpoint are empty) but some bytes remain.
-                // Post a heal — the compaction re-truncates the frozen WAL
-                // against the empty state — and surface the error so the
-                // UI can say the wipe is incomplete (never silent).
-                self.spawn_compact();
-                Err(e)
+        if marker_stuck || wal_frozen {
+            // Neither is needed for correctness, and neither finishes a wipe
+            // (the next start does). A stuck marker is reconciled by the next
+            // commit anyway, but a user who wipes and stops typing should not
+            // wait for one. A frozen WAL still holds the erased input, and the
+            // compaction tries the truncation again.
+            self.spawn_compact();
+        }
+        match outcome.problem {
+            None => Ok(()),
+            Some(msg) => {
+                // The logical clear is done (memory and checkpoint are empty)
+                // but some bytes remain: say so, never silently.
+                warn!("clear: {msg}");
+                Err(LexError::Io { msg })
             }
         }
     }
@@ -1429,6 +1441,9 @@ impl LexUserHistory {
                 tracing::debug!(
                     "commit-log lines dropped: a clear intervened since they were staged"
                 );
+            }
+            Ok(Appended::Suspended) => {
+                tracing::debug!("commit-log lines dropped: a clear has not finished");
             }
             Err(e) => warn!("commit-log append failed: {e}"),
         }
@@ -1836,6 +1851,7 @@ mod tests {
                 },
                 deletion_lost,
                 deletion_pending_checkpoint: false,
+                wipe: None,
             },
             durability_ledger: AtomicU64::new(0),
             claims: Mutex::new(MarkerClaims {
@@ -2014,7 +2030,7 @@ mod tests {
     }
 
     #[test]
-    fn test_clear_empties_memory_even_when_the_wal_truncate_fails() {
+    fn test_clear_unlinks_a_wal_it_cannot_truncate() {
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
         let io = FaultyIo::default();
@@ -2022,18 +2038,255 @@ mod tests {
         hist.apply_records(&[committed("きょう", "今日")]);
         assert!(!learned(&hist, "きょう").is_empty());
 
+        let wal_path = lock_recover(&hist.wal).wal_path().to_path_buf();
+        std::fs::write(&wal_path, b"frames").unwrap();
         io.fail_truncates.store(true, Ordering::SeqCst);
-        assert!(hist.clear_impl().is_err());
+        hist.clear_impl().unwrap();
         assert!(learned(&hist, "きょう").is_empty());
-        assert!(
-            !commit_log_path(&cp).exists(),
-            "the steps before the truncate had already run"
+        assert!(!wal_path.exists());
+        assert!(!commit_log_path(&cp).exists());
+        assert!(!marked(&cp), "nothing is left, so the wipe is finished");
+        assert!(!lock_recover(&hist.wal).is_frozen());
+    }
+
+    /// A directory with something in it: nothing the wipe may delete.
+    fn occupy(path: &Path) {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join("inside"), b"x").unwrap();
+    }
+
+    /// Whether the checkpoint on disk says a wipe is unfinished.
+    fn marked(cp: &Path) -> bool {
+        UserHistory::open(cp).unwrap().wipe_pending()
+    }
+
+    /// Make the directory unlistable and unsyncable while files in it can
+    /// still be created, renamed and unlinked by name, until the guard drops.
+    /// `None` where permissions are not enforced (root).
+    fn unreadable_dir(cp: &Path) -> Option<impl Drop> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, PermissionsExt::from_mode(0o700));
+            }
+        }
+        let dir = cp.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, PermissionsExt::from_mode(0o300)).unwrap();
+        let guard = Restore(dir);
+        if std::fs::read_dir(&guard.0).is_ok() {
+            eprintln!("skipping: directory permissions are not enforced here");
+            return None;
+        }
+        Some(guard)
+    }
+
+    /// The learning files hold nothing: what the next start may erase unread.
+    fn assert_nothing_appended(hist: &LexUserHistory, cp: &Path) {
+        let wal_path = lock_recover(&hist.wal).wal_path().to_path_buf();
+        assert_eq!(std::fs::metadata(wal_path).unwrap().len(), 8, "header only");
+        assert!(!commit_log_path(cp).exists());
+    }
+
+    #[test]
+    fn test_an_unfinished_clear_keeps_later_learning_out_of_the_files_to_erase() {
+        // The WAL truncates fine here; what fails is the artifact listing. The
+        // suspension must outlive that truncation and every later one, which a
+        // freeze would not.
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+        hist.apply_records(&[committed("きょう", "今日")]);
+        let artifact = cp.with_file_name("history.lxud.corrupt-1");
+        std::fs::write(&artifact, b"quarantined").unwrap();
+
+        {
+            let Some(_guard) = unreadable_dir(&cp) else {
+                return;
+            };
+            assert!(hist.clear_impl().is_err());
+        }
+        assert!(marked(&cp));
+        for reading in ["あす", "あさって"] {
+            // Held across the check: a compaction truncates, which would hide
+            // a frame that should never have been written.
+            let _gate = hist.lock_gate();
+            hist.apply_records(&[committed(reading, "学習")]);
+            assert_nothing_appended(&hist, &cp);
+            hist.run_compact();
+            assert!(marked(&cp), "a compaction does not finish the wipe");
+        }
+        assert!(artifact.exists());
+
+        // A path has one writer: let the compactions the commits posted end
+        // before a second handle opens it, as a restart would.
+        wait_until(
+            || Arc::strong_count(&hist) == 1,
+            "the posted compactions to finish",
         );
+        drop(hist);
+        let hist = open_hist(&cp);
+        assert!(hist.open_report().wipe_resumed);
+        assert!(hist.open_report().wipe_problem.is_none());
+        assert!(!hist.open_report().wipe_suspends_appends);
+        assert!(!artifact.exists());
+        assert!(!marked(&cp));
+        assert!(learned(&hist, "きょう").is_empty());
+        assert_eq!(learned(&hist, "あす"), vec!["学習".to_string()]);
+        assert_eq!(learned(&hist, "あさって"), vec!["学習".to_string()]);
+        // Finished, so learning is written again.
+        hist.apply_records(&[committed("きのう", "昨日")]);
+        assert!(commit_log_path(&cp).exists());
+        assert_eq!(lock_recover(&hist.wal).entry_count(), 1);
+    }
+
+    #[test]
+    fn test_a_start_that_cannot_finish_the_wipe_suspends_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        UserHistory::wiped(7).save(&cp).unwrap();
+        let hist = {
+            let Some(_guard) = unreadable_dir(&cp) else {
+                return;
+            };
+            open_hist(&cp)
+        };
+        let report = hist.open_report();
+        assert!(report.wipe_problem.is_some() && !report.clean);
+        assert!(report.wipe_suspends_appends);
+        hist.apply_records(&[committed("あす", "明日")]);
+        let _gate = hist.lock_gate();
+        assert_nothing_appended(&hist, &cp);
+    }
+
+    /// A WAL that does nothing but run a hook when the clear truncates it —
+    /// the last thing before the clear records itself as finished.
+    struct HookIo<F>(F);
+
+    impl<F: FnMut() + Send> crate::user_history::wal::WalIo for HookIo<F> {
+        fn append(&mut self, _buf: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn sync_barrier(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn sync_full(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn truncate_to_header(&mut self) -> std::io::Result<()> {
+            (self.0)();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn test_a_clear_that_cannot_record_its_end_stays_marked_and_suspended() {
+        // Everything is erased and only the last save fails. Were memory to
+        // drop the mark before that save succeeded, the compaction below would
+        // write a checkpoint that forgets the wipe.
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let block = cp.clone();
+        let hist = hist_with_io(
+            &cp,
+            Box::new(HookIo(move || block_checkpoint_write(&block))),
+        );
+
+        let err = hist.clear_impl().unwrap_err().to_string();
+        assert!(
+            err.contains("recording the wipe as finished failed"),
+            "{err}"
+        );
+        let _gate = hist.lock_gate();
+        assert!(marked(&cp));
+        assert!(read_recover(&hist.inner).wipe_pending());
+
+        unblock_checkpoint_write(&cp);
+        let (pending, _) = hist.stage(&[committed("あす", "明日")]);
+        hist.append_commit_log(pending);
+        assert!(!commit_log_path(&cp).exists());
+        hist.run_compact();
+        let on_disk = UserHistory::open(&cp).unwrap();
+        assert!(on_disk.wipe_pending(), "the next start still finishes it");
+        let now = crate::user_history::now_epoch();
+        assert!(!on_disk.learned_surfaces("あす", now).is_empty());
+        assert_eq!(lock_recover(&hist.wal).entry_count(), 0, "still suspended");
+    }
+
+    #[test]
+    fn test_a_clear_whose_end_may_roll_back_keeps_appends_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let held = Arc::new(Mutex::new(None));
+        let (slot, path) = (Arc::clone(&held), cp.clone());
+        let hist = hist_with_io(
+            &cp,
+            Box::new(HookIo(move || {
+                *slot.lock().unwrap() = Some(unreadable_dir(&path));
+            })),
+        );
+        let cleared = hist.clear_impl();
+        if held.lock().unwrap().take().flatten().is_none() {
+            return;
+        }
+        cleared.expect("everything is erased, so this is not a failure to report");
+        assert!(!marked(&cp));
+        hist.apply_records(&[committed("あす", "明日")]);
+        let _gate = hist.lock_gate();
+        assert_eq!(lock_recover(&hist.wal).entry_count(), 0);
+        assert!(!commit_log_path(&cp).exists());
+    }
+
+    #[test]
+    fn test_clear_posts_a_compaction_only_for_what_one_can_fix() {
+        let started = |hist: &LexUserHistory| hist.compact_threads.load(Ordering::SeqCst);
+        let dir = tempfile::tempdir().unwrap();
+
+        // A leftover no compaction touches.
+        let cp = dir.path().join("leftover").join("history.lxud");
+        std::fs::create_dir(cp.parent().unwrap()).unwrap();
+        let hist = open_hist(&cp);
+        occupy(&cp.with_file_name("history.lxud.corrupt-1"));
+        assert!(hist.clear_impl().is_err());
+        assert_eq!(started(&hist), 0);
+
+        // A WAL that could be neither truncated nor removed.
+        let cp = dir.path().join("frozen").join("history.lxud");
+        std::fs::create_dir(cp.parent().unwrap()).unwrap();
+        let hist = open_hist(&cp);
+        let wal_path = lock_recover(&hist.wal).wal_path().to_path_buf();
+        let _ = std::fs::remove_file(&wal_path);
+        occupy(&wal_path);
+        assert!(hist.clear_impl().is_err());
+        assert_eq!(started(&hist), 1);
+
+        // A deletion marker that could not be removed: not a failed wipe.
+        let cp = dir.path().join("marker").join("history.lxud");
+        std::fs::create_dir(cp.parent().unwrap()).unwrap();
+        let hist = hist_with_io_reporting(&cp, FaultyIo::default().boxed(), true);
+        let marker = cp.with_file_name("history.lxud.deletion-pending");
+        std::fs::remove_file(&marker).unwrap();
+        occupy(&marker);
+        hist.clear_impl().unwrap();
+        assert_eq!(started(&hist), 1);
+    }
+
+    #[test]
+    fn test_clear_never_lowers_the_covered_seq() {
+        // A compaction leaves the WAL reporting no frames at all.
+        let dir = tempfile::tempdir().unwrap();
+        let cp = dir.path().join("history.lxud");
+        let hist = open_hist(&cp);
+        hist.apply_records(&[committed("きょう", "今日")]);
+        hist.run_compact();
+        hist.clear_impl().unwrap();
+        assert_eq!(UserHistory::open(&cp).unwrap().applied_seq(), 1);
     }
 
     /// Records, at the moment the WAL is truncated, what the earlier steps of
     /// the clear had already done.
     struct OrderProbeIo {
+        checkpoint: PathBuf,
         commit_log: PathBuf,
         artifact: PathBuf,
         inner: Arc<RwLock<UserHistory>>,
@@ -2045,6 +2298,7 @@ mod tests {
         commit_log_gone: bool,
         artifact_gone: bool,
         memory_empty: bool,
+        mark_on_disk: bool,
     }
 
     impl crate::user_history::wal::WalIo for OrderProbeIo {
@@ -2062,6 +2316,7 @@ mod tests {
                 commit_log_gone: !self.commit_log.exists(),
                 artifact_gone: !self.artifact.exists(),
                 memory_empty: read_recover(&self.inner).unigrams().next().is_none(),
+                mark_on_disk: marked(&self.checkpoint),
             });
             Ok(())
         }
@@ -2077,6 +2332,7 @@ mod tests {
         *lock_recover(&hist.wal) = HistoryWal::with_io(
             cp,
             Box::new(OrderProbeIo {
+                checkpoint: cp.to_path_buf(),
                 commit_log: commit_log_path(cp),
                 artifact,
                 inner: Arc::clone(&hist.inner),
@@ -2102,8 +2358,10 @@ mod tests {
                 commit_log_gone: true,
                 artifact_gone: true,
                 memory_empty: true,
+                mark_on_disk: true,
             }],
         );
+        assert!(!marked(&cp), "the finished wipe takes its mark back");
     }
 
     #[test]
@@ -2121,12 +2379,17 @@ mod tests {
         std::fs::remove_file(&wal_path).unwrap();
         std::os::unix::fs::symlink(&target, &wal_path).unwrap();
 
-        assert!(hist.clear_impl().is_err(), "the WAL could not be truncated");
-        // Stable against the heal compaction clear posts: it meets the same
-        // link and refuses it too.
+        let err = hist.clear_impl().unwrap_err().to_string();
+        assert!(err.contains("link target kept"), "{err}");
         let _gate = hist.lock_gate();
         assert!(learned(&hist, "きょう").is_empty());
         assert_eq!(std::fs::read(&target).unwrap(), before);
+        // Erasing again would not reach the target either, so the wipe does
+        // not stay open for it: learning goes on, into a file of our own.
+        assert!(!marked(&cp));
+        hist.apply_records(&[committed("あす", "明日")]);
+        assert!(std::fs::symlink_metadata(&wal_path).unwrap().is_file());
+        assert!(commit_log_path(&cp).exists());
     }
 
     #[test]
@@ -2155,9 +2418,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
         let (hist, seen) = probed_hist(&cp);
-        // A directory at the path defeats both the unlink and the truncate.
+        // A directory with something in it is not ours to delete.
         std::fs::remove_file(commit_log_path(&cp)).unwrap();
-        std::fs::create_dir(commit_log_path(&cp)).unwrap();
+        occupy(&commit_log_path(&cp));
 
         assert!(
             hist.clear_impl().is_err(),
@@ -2170,6 +2433,7 @@ mod tests {
                 commit_log_gone: false,
                 artifact_gone: true,
                 memory_empty: true,
+                mark_on_disk: true,
             }),
         );
     }
@@ -3228,9 +3492,9 @@ mod tests {
         // empty v2 checkpoint, on purpose: a wipe supersedes the history,
         // including the copy nothing had migrated yet. Keyed on the startup
         // report the veto would outlive the bytes it protects and refuse the
-        // heal `clear` itself posts for a failed physical step, leaving a
-        // frozen WAL and a half-finished wipe with no retry short of a restart
-        // — on a flow that deliberately does not restart.
+        // heal `clear` itself posts for a WAL it could not empty, leaving the
+        // erased input in a frozen file with no retry short of a restart — on a
+        // flow that deliberately does not restart.
         let dir = tempfile::tempdir().unwrap();
         let cp = dir.path().join("history.lxud");
         let hist = hist_with_retained_v1(&cp);
@@ -4229,6 +4493,7 @@ mod tests {
 
         hist.apply_records(&[committed("きょう", "今日")]);
         io.fail_truncates.store(true, Ordering::SeqCst);
+        occupy(lock_recover(&hist.wal).wal_path());
         assert!(hist.clear_impl().is_err(), "the partial wipe is surfaced");
         assert!(lock_recover(&hist.wal).is_frozen());
         assert!(

@@ -52,13 +52,32 @@ what a generic reviewer misses:
   *renames*. An unlink that erases user input is different: rolling it back
   puts the erased input back, so `clear` fsyncs the parent dir after the
   physical sweep (still log-only on failure, since a retry cannot fix it).
+  One outcome does change behavior, and only for a wipe: if the save that
+  takes the `wipe_pending` mark off could not fsync the dir, WAL and
+  commit-log appends stay suspended for the process's life, because a rename
+  that rolled back would have the next start erase them (#432).
 - **Sweep helpers (settled)**: `persist::remove_name` unlinks a name without
   following it and reports a symlink (`Removed::Link`), because the target
-  keeps the bytes and the sweep must count it as left. `write_atomic` does
+  keeps the bytes and the sweep must count it as left. An empty directory is
+  removed; one with contents is left and reported. `write_atomic` does
   not unlink its own tmp on failure: the deletion marker treats an orphan tmp
   as a landed claim (`FlushedNotRenamed`) or a malformed record that reads as
   `Lost`, and removing it would weaken both; the checkpoint's tmp is
-  overwritten by the next save and removed by the clear sweep.
+  overwritten by the next save and removed by the clear sweep. No startup
+  sweep of stray `.tmp` files: nobody asked for an erasure then (a start that
+  finishes an interrupted wipe does sweep them).
+- **An interrupted `clear` is finished by the next start (settled, #432)**:
+  protocol and invariant are in the module doc of
+  `lex-core/src/user_history/wipe.rs`. Not re-opened: (a) a separate journal
+  file — a second write beside the commit point, and an older build would leave
+  it behind to erase unrelated files later; (b) inferring an interrupted wipe
+  from "empty checkpoint plus leftovers" — a fresh install or a quarantine
+  looks the same; (c) retrying while running — a sweep and an fsync per commit
+  on the key path; (d) reusing `frozen` for the suspension — any successful
+  truncate lifts it; (e) a format version bump — an older build would
+  quarantine the checkpoint. Its accepted limits are listed in SPEC §保存. It is
+  reported at startup (`EngineInitFailure.historyWipeIncomplete`) and not
+  through `durability_issues()`: nothing changes it while the process runs.
 - **User-dictionary recovery visibility (settled)**: a corrupt user_dict is
   quarantined and started empty (open no longer throws on corruption), and
   Swift records it as a dedicated `.userDictionaryDataLoss` case distinct from
@@ -197,9 +216,10 @@ what a generic reviewer misses:
   restart where the entry resurrects. **#312 closed it** (and with it #295) via
   the `.deletion-pending` sidecar. Its settled shape, all of it reached by
   review rather than by first draft:
-  the checkpoint header's reserved bytes are unusable, because the raise
-  condition *is* a failed checkpoint write (and an in-place header rewrite
-  would recompute a CRC outside tmp+rename, risking the whole history to report
+  the checkpoint header's reserved bytes are unusable *for this marker*, because
+  the raise condition *is* a failed checkpoint write (the `wipe_pending` bit
+  lives there precisely because its condition is a successful one; and an
+  in-place header rewrite would recompute a CRC outside tmp+rename, risking the whole history to report
   one deletion); only `NotFound` is clean, so every malformed or unreadable
   marker reports and no CRC is needed — and that is enforced by decoding as a
   **round trip against the writer** (only what `encode` emits is accepted)
@@ -230,12 +250,13 @@ what a generic reviewer misses:
   `gc_v1_backup` then judged expired; the flush matters because the v1
   original is replaced right after. Settled: a link is never followed, its target is left
   alone, and the caller gets an `Err` naming the file (the commit-log wipe
-  unlinks the link and still reports that the target was not removed). Two
-  costs are accepted with it: a refused commit-log *append* is log-only, so
+  and the WAL's unlink the link and still report that the target was not
+  removed). Two costs are accepted with it: a refused commit-log *append* is log-only, so
   diagnostics stop without a user-visible sign until the next clear, and a WAL
   that stays a link stays frozen, so each commit is persisted by a full
   background checkpoint (coalesced, never a retry loop). A WAL
-  that is not a regular file is **not** re-created automatically; revisit when
+  that is not a regular file is **not** re-created automatically (a full wipe
+  is the exception: it unlinks a WAL it cannot truncate); revisit when
   (a) a real instance turns up, or (b) a design that diverts non-regular files
   at startup into quarantine is taken up (#441). Startup *reads* of the
   checkpoint and WAL are out of scope (#441): refusing alone would break
@@ -340,8 +361,8 @@ what a generic reviewer misses:
   saw: a wipe writes an empty v2 checkpoint over the same file, superseding the
   un-migrated copy on purpose, and a veto keyed on the startup observation would
   outlive the bytes it protects and refuse the heal `clear` itself posts for a
-  failed physical step — a frozen WAL and a half-finished wipe with no retry, on
-  a flow that deliberately does not restart. The
+  WAL it could not empty — the erased input left in a frozen file with no retry,
+  on a flow that deliberately does not restart. The
   legacy-WAL variant is exempt because there the compaction *is* the heal;
   a startup retraction whose unlink fails hands the debt to
   `compaction_recommended` for promptness alone
@@ -410,8 +431,9 @@ what a generic reviewer misses:
   (including its checkpoint fsync) and compaction, and the section would gain a
   file write; (b) a separate atomic for the generation — two copies, a window
   between them; (c) one read position for every batch — a learned commit would
-  lose its log line while its learning survives; (d) a "clearing" flag — the
-  set / test window; (e) "a counter is redundant once there is a lock" — true
+  lose its log line while its learning survives; (d) a "clearing" flag *instead
+  of* the generation — the set / test window (`suspended` is set and tested in the same
+  mutex and drops lines decided *during* a wipe, not before it); (e) "a counter is redundant once there is a lock" — true
   between `clear` and compaction, which share the gate, but an append cannot
   share a lock with `clear` without (a). A commit whose records were built just
   before a `clear` that completes before its generation read is a post-clear

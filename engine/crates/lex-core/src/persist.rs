@@ -282,7 +282,7 @@ pub(crate) fn regular_only(opts: &mut fs::OpenOptions, path: &Path) -> io::Resul
 
 /// The file name alone: the directory is the user's data location and the
 /// name is what tells a log reader which member of the family refused.
-fn file_label(path: &Path) -> String {
+pub(crate) fn file_label(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()
@@ -447,6 +447,9 @@ pub(crate) enum Removed {
     /// A symlink was unlinked. Its target is untouched, so whatever the target
     /// holds is still on disk.
     Link,
+    /// A directory with something in it, left alone: lexime never makes one, so
+    /// its contents are not ours to delete. An empty one is removed (`Gone`).
+    OccupiedDir,
 }
 
 /// Unlink `path` without following it, and say whether it was a link.
@@ -456,15 +459,21 @@ pub(crate) enum Removed {
 /// them. A link placed between the `symlink_metadata` and the unlink goes
 /// unreported, but the unlink still touches only the link.
 pub(crate) fn remove_name(path: &Path) -> io::Result<Removed> {
-    let is_link = match fs::symlink_metadata(path) {
-        Ok(m) => m.file_type().is_symlink(),
+    let kind = match fs::symlink_metadata(path) {
+        Ok(m) => m.file_type(),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Removed::Gone),
         Err(e) => return Err(e),
     };
-    match fs::remove_file(path) {
-        Ok(()) if is_link => Ok(Removed::Link),
+    let removed = if kind.is_dir() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    };
+    match removed {
+        Ok(()) if kind.is_symlink() => Ok(Removed::Link),
         Ok(()) => Ok(Removed::Gone),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Removed::Gone),
+        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(Removed::OccupiedDir),
         Err(e) => Err(e),
     }
 }
